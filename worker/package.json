@@ -5,7 +5,7 @@
   "description": "Cloudflare Worker that serves the Ops Toolbox documentation site",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=22.12" },
   "devDependencies": {
     "wrangler": "4.163.0"
   }
