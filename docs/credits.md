@@ -11,10 +11,10 @@ of guessing.
 
 | Component | Licence | Notes |
 | --- | --- | --- |
-| [Material for MkDocs](https://squidfunk.github.io/mkdocs-material/) 9.7.7 | MIT | Copyright (c) 2016-2025 Martin Donath. The theme templates, styles and scripts. |
+| [Material for MkDocs](https://squidfunk.github.io/mkdocs-material/) 9.8.1 | MIT | Copyright (c) 2016-2025 Martin Donath. The theme templates, styles and scripts. |
 | [MkDocs](https://www.mkdocs.org/) 1.6.1 | BSD-2-Clause | Copyright © 2014-present, Tom Christie. Builds the site. |
 
-The build also uses `mkdocs-git-revision-date-localized-plugin` 1.6.0
+The build also uses `mkdocs-git-revision-date-localized-plugin` 1.7.0
 (Tim Vink) and `mkdocs-material-extensions` 1.3.1 (Isaac Muse), both MIT
 licensed. They run at build time and ship no code in the site.
 
@@ -25,7 +25,7 @@ made from the source maps of the built site (`bundle.*.min.js.map`,
 `main.*.min.css.map`, `palette.*.min.css.map` and the search worker map): every
 `node_modules` package named in a map's `sources` is listed, and no other.
 The maps ship with the site, so a reader can check the list against them.
-Versions come from the package lock of Material 9.7.7. Licence and copyright
+Versions come from the package lock of Material 9.8.1. Licence and copyright
 holder come from the file header where the map carries one, otherwise from the
 package's entry in the npm registry.
 

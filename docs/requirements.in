@@ -8,5 +8,5 @@
 # Dependabot (.github/dependabot.yml) bumps these pins and the lock together.
 # See docs/contributing/deployment.md for how the site is built and deployed.
 mkdocs==1.6.1
-mkdocs-material==9.7.7
-mkdocs-git-revision-date-localized-plugin==1.6.0
+mkdocs-material==9.8.1
+mkdocs-git-revision-date-localized-plugin==1.7.0
