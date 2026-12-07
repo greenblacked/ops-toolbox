@@ -54,6 +54,9 @@ printf '\n--- run-tests.sh automation contract ---\n'
 printf '\n--- branch names ---\n'
 "$HERE/test_branch_name.sh" || rc=1
 
+printf '\n--- attribution footer filter ---\n'
+"$HERE/test_strip_attribution.sh" || rc=1
+
 printf '\n--- documentation citations ---\n'
 "$HERE/test_doc_citations.sh" || rc=1
 
