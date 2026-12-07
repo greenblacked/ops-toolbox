@@ -27,9 +27,12 @@ setting or a pre-send hook only sees what the client sends, and an edit from
 the same tool gets the footer back. An edit made with the workflow's
 `GITHUB_TOKEN` is outside that path, and does not trigger another run.
 
-The workflow runs from `master` (all four events use the default branch's
-copy), so it takes effect once it is released there. Commit messages are not
-rewritten; history stays as it is.
+Pull request descriptions and review comments are handled by the pull
+request's own copy of the workflow, for branches in this repository only:
+a fork's pull request and a Dependabot run get a read-only token, so the job
+skips them. Issue descriptions and conversation comments are handled by the
+default branch's copy, so those take effect once the workflow is on `master`.
+Commit messages are not rewritten; history stays as it is.
 
 ## `stage-stale.sh`
 

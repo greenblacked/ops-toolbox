@@ -8,16 +8,18 @@ name: Strip attribution
 # alone cannot keep the footer out.
 #
 # Where each event runs from, and why that is safe:
-# - pull_request (a description opened or edited) runs this file from the pull
-#   request. GitHub gives a write token only to a pull request whose branch is
-#   in this repository, that is, from someone who can already push here, so
-#   the job runs only for those; a fork's description is left for a
-#   maintainer. pull_request_target would reach forks too, but it hands a
-#   write token to an event a stranger can raise, which is the pattern the
-#   Security workflow's zizmor audit refuses, and it is not worth that here.
-# - issues, issue_comment and pull_request_review_comment always run this file
-#   from the default branch (master), so they take effect once it is there.
-#   The text being cleaned is read from the API as data and never executed.
+# - pull_request (a description opened or edited) and
+#   pull_request_review_comment (a review comment) run this file from the pull
+#   request. GitHub gives them a write token only when the pull request's
+#   branch is in this repository and the event was not raised by Dependabot;
+#   a fork's pull request or a Dependabot run gets a read-only token, so the
+#   job skips those instead of failing (a maintainer edits such a text by
+#   hand). pull_request_target would reach forks, but it hands a write token
+#   to an event a stranger can raise, which is the pattern the Security
+#   workflow's zizmor audit refuses, and it is not worth that here.
+# - issues and issue_comment run this file from the default branch (master),
+#   so they take effect once it is there.
+# The text being cleaned is read from the API as data and never executed.
 # GITHUB_TOKEN edits do not trigger further workflow runs, so the edit this job
 # makes cannot re-trigger it.
 on:
@@ -45,20 +47,23 @@ jobs:
     name: Strip attribution
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # A fork's pull request gets a read-only token whatever is asked for here;
-    # skip it rather than fail. Comment events carry no pull_request.head, so
-    # they always run.
+    # A fork's pull request, and any run Dependabot raises, gets a read-only
+    # token whatever is asked for here; skip those rather than fail. issues and
+    # issue_comment carry no pull_request.head and run with master's token.
     if: >-
-      github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+      github.actor != 'dependabot[bot]'
+      && ((github.event_name != 'pull_request'
+          && github.event_name != 'pull_request_review_comment')
+        || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
       contents: read
       issues: write
       pull-requests: write
     steps:
-      # On pull_request this is the pull request's own copy of the script,
-      # which the if: above limits to branches pushed by people with write
-      # access; on every other event it is master's.
+      # On pull_request and pull_request_review_comment this is the pull
+      # request's own copy of the script, which the if: above limits to
+      # branches pushed by people with write access; on issues and
+      # issue_comment it is master's.
       - name: Check out the helper script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
