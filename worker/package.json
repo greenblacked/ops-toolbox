@@ -7,6 +7,6 @@
   "license": "MIT",
   "engines": { "node": ">=22.12" },
   "devDependencies": {
-    "wrangler": "4.163.0"
+    "wrangler": "4.171.1"
   }
 }
