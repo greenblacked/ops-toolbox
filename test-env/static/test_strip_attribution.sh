@@ -6,7 +6,8 @@
 # italics or plain, led by the robot emoji, repeated), whatever the name; and
 # everything else survives byte for byte: the same words in the middle of the
 # text, a "---" rule with no footer under it, a plain mention of a link, an
-# empty text, a heading underline, a footer line inside an open code block;
+# empty text, a heading underline (also under a #hashtag line or a one-column
+# table row), a footer line inside an open or an indented code block;
 # and a body full of stacked footers is cleaned in linear time. In apply mode,
 # with gh mocked: one write when a footer is found, to the right address with
 # the right method for each kind; none when the text changed between the two
@@ -96,6 +97,15 @@ expect "a sentence ending in a link" \
 expect "a heading underline above the footer is kept" \
   $'Intro.\n\nTitle\n---\n'"$footer"$'\n' \
   $'Intro.\n\nTitle\n---\n'
+expect "a footer and rule in an indented code block are kept" \
+  $'Code:\n\n    ---\n    '"$footer"$'\n' \
+  $'Code:\n\n    ---\n    '"$footer"$'\n'
+expect "a hashtag line is not a heading, so the rule is a setext underline" \
+  $'#hashtag\n---\n'"$footer"$'\n' \
+  $'#hashtag\n---\n'
+expect "a table header row above the rule is kept with its delimiter row" \
+  $'| a |\n---\n'"$footer"$'\n' \
+  $'| a |\n---\n'
 expect "a footer line inside a code block left open is kept" \
   $'Log:\n\n```\nrun\n'"$footer"$'\n' \
   $'Log:\n\n```\nrun\n'"$footer"$'\n'

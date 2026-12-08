@@ -43,19 +43,19 @@ strip_attribution() {
   # rule above it, but only a rule that stands on its own: one with a line of
   # paragraph text directly above it is a setext heading underline and is
   # kept. A line that cannot carry such an underline (blank, another footer, a
-  # code fence, a list item, a heading, a quote or a table row) does not keep
-  # the rule. A footer
-  # line inside a fenced code block that is still open at the end of the text
-  # is code, not a footer, and is kept. A line ending in \r (CRLF text) keeps
-  # its \r.
+  # code fence, a list item, a heading or a quote) does not keep the rule.
+  # A footer line inside a fenced code block that is still open at the end of
+  # the text, or indented by four or more spaces or a tab (an indented code
+  # block), is code, not a footer, and is kept. A line ending in \r (CRLF
+  # text) keeps its \r.
   perl -0777 -ne '
-    my $footer = qr/[ \t]*(?:\xF0\x9F\xA4\x96[ \t]*)?_?Generated[ \t]+(?:by|with)[ \t]+\[[^\]\n]+\]\([^)\s]+\)_?[ \t]*\r?/;
-    my $rule   = qr/[ \t]*-{3,}[ \t]*\r?/;
+    my $footer = qr/ {0,3}(?:\xF0\x9F\xA4\x96[ \t]*)?_?Generated[ \t]+(?:by|with)[ \t]+\[[^\]\n]+\]\([^)\s]+\)_?[ \t]*\r?/;
+    my $rule   = qr/ {0,3}-{3,}[ \t]*\r?/;
     my @lines  = split /\n/, $_, -1;
     my $blank  = sub { $_[0] =~ /\A[ \t\r]*\z/ };
     my $nohead = sub {
       $blank->($_[0]) || $_[0] =~ /\A$footer\z/
-        || $_[0] =~ /\A {0,3}(?:```|~~~|[-*+][ \t]|\d{1,9}[.)][ \t]|#|>|\|)/;
+        || $_[0] =~ /\A {0,3}(?:```|~~~|[-*+][ \t]|\d{1,9}[.)][ \t]|#{1,6}(?:[ \t]|\r?\z)|>)/;
     };
     # Footer, rule and blank lines are never fences, so the count over the
     # whole text is the count above any footer this loop reaches.
