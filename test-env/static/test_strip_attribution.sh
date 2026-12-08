@@ -153,6 +153,12 @@ expect "a fence after '10.' closed by a 4-column closer does not keep the footer
 expect "a fence in a nested list item, closed, does not keep the footer" \
   $'- a\n  - ```\n    x\n    ```\n\n'"$footer" \
   $'- a\n  - ```\n    x\n    ```\n'
+expect "a fence opened by '- - ' (two items on one line), closed, does not keep the footer" \
+  $'- - ```\n    x\n    ```\n\n---\n'"$footer" \
+  $'- - ```\n    x\n    ```\n'
+expect "a fence opened by '- - ', closed short of both items, keeps the footer" \
+  $'- - ```\n    x\n  ```\n\n'"$footer" \
+  $'- - ```\n    x\n  ```\n\n'"$footer"
 expect "three backticks inside a line are text, not a fence" \
   $'```make``` runs it.\n\n'"$footer" \
   $'```make``` runs it.\n'
@@ -321,6 +327,9 @@ timed "a 65,000-character last line of '(' after a footer start is kept within t
   "$hostile$(rep '(' 65000)" "$hostile$(rep '(' 65000)"
 timed "a 65,000-character last line of 'a(' after a footer start is kept within the time limit" \
   "$hostile$(rep 'a(' 32500)" "$hostile$(rep 'a(' 32500)"
+deep="$(rep '- ' 16000)"$'```\n'"$(rep $'`\n' 16000)"$'\n'"$footer"
+timed "a fence opened in 16,000 nested items, then 16,000 short lines, is kept within the time limit" \
+  "$deep" "$deep"
 
 # --- contract --------------------------------------------------------------
 if STRIP_MODE=bogus bash "$SCRIPT" </dev/null >/dev/null 2>&1; then

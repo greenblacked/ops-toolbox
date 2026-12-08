@@ -143,20 +143,33 @@ strip_attribution() {
     };
     # Is $_[0] the closing fence of a fence opened with tokens @$_[1], by
     # $_[2] (a regex for the fence run)? Same prefixes, then up to 3 spaces.
+    # Nested list items share one run of indentation, so consecutive list
+    # widths are summed (once, when the fence opens) and that run is
+    # consumed once.
     my $closes = sub {
       my ($l, $tok, $fence) = @_;
       pos($l) = 0;
-      my $col = 0;
+      my $need = 0;
+      my $indent = sub {
+        return 1 unless $need;
+        return 0 unless $l =~ /\G([ \t]*)/gc;
+        my $w = $advance->(0, $1);
+        return 0 if $w < $need || $w - $need > 3;
+        $need = 0;
+        return 2;
+      };
       for my $t (@$tok) {
         if ($t eq "q") {
-          return 0 unless $l =~ /\G {0,3}>[ ]?/gc;
+          my $r = $indent->() or return 0;
+          my $pad = $r == 2 ? "" : " {0,3}";
+          return 0 unless $l =~ /\G$pad>[ ]?/gc;
         } else {
-          return 0 unless $l =~ /\G([ \t]*)/gc;
-          my $w = $advance->(0, $1);
-          return 0 if $w < $t || $w - $t > 3;
+          $need += $t;
         }
       }
-      return $l =~ /\G {0,3}$fence[ \t]*\r?\z/gc ? 1 : 0;
+      my $r = $indent->() or return 0;
+      my $pad = $r == 2 ? "" : " {0,3}";
+      return $l =~ /\G$pad$fence[ \t]*\r?\z/gc ? 1 : 0;
     };
 
     # The forward pass: is a fence open at the end of the text?
@@ -167,7 +180,12 @@ strip_attribution() {
         $open = 0 if $closes->($line, \@ftok, $fence);
       } elsif (my ($ch, $len, $tok) = $opener->($line)) {
         $open  = 1;
-        @ftok  = @$tok;
+        # Merge each run of list widths here, once per fence, so that a
+        # candidate closer costs at most its own length.
+        @ftok  = ();
+        for my $t (@$tok) {
+          if ($t ne "q" && @ftok && $ftok[-1] ne "q") { $ftok[-1] += $t } else { push @ftok, $t }
+        }
         $fence = qr/\Q$ch\E{$len,}/;
       }
     }
