@@ -8,7 +8,10 @@ name: Strip attribution
 # alone cannot keep the footer out.
 #
 # Where each event runs from, and why that is safe:
-# - pull_request (a description opened or edited) and
+# - pull_request (a description opened or edited, plus synchronize and
+#   reopened: GitHub does not run pull_request workflows while a pull request
+#   has a merge conflict, so the next push or a reopen catches a description
+#   written meanwhile), pull_request_review (a review's summary) and
 #   pull_request_review_comment (a review comment) run this file from the pull
 #   request. GitHub gives them a write token only when the pull request's
 #   branch is in this repository and the event was not raised by Dependabot;
@@ -24,7 +27,9 @@ name: Strip attribution
 # makes cannot re-trigger it.
 on:
   pull_request:
-    types: [opened, edited]
+    types: [opened, edited, synchronize, reopened]
+  pull_request_review:
+    types: [submitted, edited]
   issues:
     types: [opened, edited]
   issue_comment:
@@ -39,7 +44,8 @@ concurrency:
   # write-back. Not cancelled: each run reads the current text from the API.
   group: >-
     strip-attribution-${{ github.event_name }}-${{ github.event.comment.id
-    || github.event.pull_request.number || github.event.issue.number }}
+    || github.event.review.id || github.event.pull_request.number
+    || github.event.issue.number }}
   cancel-in-progress: false
 
 jobs:
@@ -53,6 +59,7 @@ jobs:
     if: >-
       github.actor != 'dependabot[bot]'
       && ((github.event_name != 'pull_request'
+          && github.event_name != 'pull_request_review'
           && github.event_name != 'pull_request_review_comment')
         || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
@@ -60,10 +67,9 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      # On pull_request and pull_request_review_comment this is the pull
-      # request's own copy of the script, which the if: above limits to
-      # branches pushed by people with write access; on issues and
-      # issue_comment it is master's.
+      # On the three pull request events this is the pull request's own copy
+      # of the script, which the if: above limits to branches pushed by people
+      # with write access; on issues and issue_comment it is master's.
       - name: Check out the helper script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -82,13 +88,15 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           COMMENT_ID: ${{ github.event.comment.id }}
+          REVIEW_ID: ${{ github.event.review.id }}
         run: |
           case "$EVENT" in
             pull_request)                 kind=pull;           id="$PR_NUMBER" ;;
             issues)                       kind=issue;          id="$ISSUE_NUMBER" ;;
             issue_comment)                kind=issue_comment;  id="$COMMENT_ID" ;;
+            pull_request_review)          kind=review;         id="$REVIEW_ID" ;;
             pull_request_review_comment)  kind=review_comment; id="$COMMENT_ID" ;;
             *) echo "::error::unexpected event $EVENT"; exit 1 ;;
           esac
-          STRIP_MODE=apply STRIP_KIND="$kind" STRIP_ID="$id" \
+          STRIP_MODE=apply STRIP_KIND="$kind" STRIP_ID="$id" STRIP_PR="$PR_NUMBER" \
             bash .github/scripts/strip-attribution.sh

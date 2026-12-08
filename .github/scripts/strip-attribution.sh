@@ -23,8 +23,11 @@
 #   STRIP_MODE  "filter": read text on stdin, write the cleaned text to stdout
 #               (no network; what the tests use). "apply": fetch, clean and
 #               write back the object named below with gh api.
-#   STRIP_KIND  apply only: pull | issue | issue_comment | review_comment
-#   STRIP_ID    apply only: the pull request or issue number, or comment id
+#   STRIP_KIND  apply only: pull | issue | issue_comment | review_comment |
+#               review (a pull request review's summary)
+#   STRIP_ID    apply only: the pull request or issue number, or the comment
+#               or review id
+#   STRIP_PR    apply only, review only: the pull request number
 #   GH_REPO     apply only: owner/name
 #   GH_TOKEN    apply only: a token with issues: write and pull-requests: write
 set -Eeuo pipefail
@@ -32,14 +35,48 @@ set -Eeuo pipefail
 strip_attribution() {
   # -0777 slurps the whole text. Bytes, not characters: perl reads stdin
   # undecoded, so the robot emoji (U+1F916) is matched as its UTF-8 encoding.
-  # The loop removes a footer repeated at the end (a body edited twice by such
-  # a tool can carry two).
+  #
+  # Works on whole lines from the end, so the cost is linear in the size of
+  # the text even when a footer is repeated thousands of times (a regex
+  # anchored at \z and retried from every line start is quadratic there).
+  # Each pass drops trailing blank lines, then one footer line, then a "---"
+  # rule above it, but only a rule that stands on its own: one with a line of
+  # paragraph text directly above it is a setext heading underline and is
+  # kept. A line that cannot carry such an underline (blank, another footer, a
+  # code fence, a list item, a heading, a quote or a table row) does not keep
+  # the rule. A footer
+  # line inside a fenced code block that is still open at the end of the text
+  # is code, not a footer, and is kept. A line ending in \r (CRLF text) keeps
+  # its \r.
   perl -0777 -ne '
-    my $footer = qr/[ \t]*(?:\xF0\x9F\xA4\x96[ \t]*)?_?Generated[ \t]+(?:by|with)[ \t]+\[[^\]\n]+\]\([^)\s]+\)_?[ \t]*/;
-    my $rule   = qr/[ \t]*-{3,}[ \t]*/;
-    my $text = $_;
-    1 while $text =~ s/(?:\A|\r?\n)(?:[ \t]*\r?\n)*(?:$rule\r?\n(?:[ \t]*\r?\n)*)?$footer(?:\r?\n|[ \t])*\z//;
-    if ($text ne $_) { $text .= "\n" if $text ne "" }
+    my $footer = qr/[ \t]*(?:\xF0\x9F\xA4\x96[ \t]*)?_?Generated[ \t]+(?:by|with)[ \t]+\[[^\]\n]+\]\([^)\s]+\)_?[ \t]*\r?/;
+    my $rule   = qr/[ \t]*-{3,}[ \t]*\r?/;
+    my @lines  = split /\n/, $_, -1;
+    my $blank  = sub { $_[0] =~ /\A[ \t\r]*\z/ };
+    my $nohead = sub {
+      $blank->($_[0]) || $_[0] =~ /\A$footer\z/
+        || $_[0] =~ /\A {0,3}(?:```|~~~|[-*+][ \t]|\d{1,9}[.)][ \t]|#|>|\|)/;
+    };
+    # Footer, rule and blank lines are never fences, so the count over the
+    # whole text is the count above any footer this loop reaches.
+    my $fences = grep { /\A {0,3}(?:```|~~~)/ } @lines;
+    my $removed = 0;
+    while ($fences % 2 == 0) {
+      my $n = @lines;
+      $n-- while $n && $blank->($lines[$n - 1]);
+      last unless $n && $lines[$n - 1] =~ /\A$footer\z/;
+      $n--;
+      $n-- while $n && $blank->($lines[$n - 1]);
+      if ($n && $lines[$n - 1] =~ /\A$rule\z/ && ($n == 1 || $nohead->($lines[$n - 2]))) {
+        $n--;
+        $n-- while $n && $blank->($lines[$n - 1]);
+      }
+      splice @lines, $n;
+      $removed = 1;
+    }
+    if (!$removed) { print; exit }
+    my $text = join "\n", @lines;
+    $text .= "\n" if $text ne "";
     print $text;
   '
 }
@@ -50,6 +87,7 @@ endpoint() {
     issue)          printf 'repos/%s/issues/%s' "$GH_REPO" "$2" ;;
     issue_comment)  printf 'repos/%s/issues/comments/%s' "$GH_REPO" "$2" ;;
     review_comment) printf 'repos/%s/pulls/comments/%s' "$GH_REPO" "$2" ;;
+    review)         printf 'repos/%s/pulls/%s/reviews/%s' "$GH_REPO" "$3" "$2" ;;
     *) printf '::error::unknown STRIP_KIND %q\n' "$1" >&2; return 2 ;;
   esac
 }
@@ -59,9 +97,15 @@ apply() {
   local id="${STRIP_ID:?STRIP_ID is required}"
   : "${GH_REPO:?GH_REPO is required}"
   [[ "$id" =~ ^[0-9]+$ ]] || { printf '::error::STRIP_ID must be numeric\n' >&2; return 2; }
+  local pr="${STRIP_PR:-}"
+  if [[ "$kind" == review ]]; then
+    [[ "$pr" =~ ^[0-9]+$ ]] || { printf '::error::STRIP_PR must be numeric for a review\n' >&2; return 2; }
+  fi
 
-  local url body cleaned current
-  url="$(endpoint "$kind" "$id")"
+  local url body cleaned current method=PATCH
+  url="$(endpoint "$kind" "$id" "$pr")"
+  # A review summary is updated with PUT; everything else with PATCH.
+  if [[ "$kind" == review ]]; then method=PUT; fi
   # Read the current text from the API rather than the event payload: an edit
   # that landed between the event and this run is not overwritten.
   body="$(gh api "$url" --jq '.body // ""')"
@@ -74,10 +118,10 @@ apply() {
     return 0
   fi
 
-  # A comment cannot be blank: GitHub rejects an empty comment body. A comment
-  # that was only a footer is left for a person to delete.
-  if [[ -z "$cleaned" && ( "$kind" == issue_comment || "$kind" == review_comment ) ]]; then
-    printf '::notice::%s %s holds only an attribution footer; not written back (a comment cannot be blank)\n' "$kind" "$id"
+  # A comment or a review summary cannot be blanked: GitHub rejects an empty
+  # body there. One that was only a footer is left for a person to handle.
+  if [[ -z "$cleaned" && "$kind" != pull && "$kind" != issue ]]; then
+    printf '::notice::%s %s holds only an attribution footer; not written back (it cannot be blank)\n' "$kind" "$id"
     return 0
   fi
 
@@ -93,7 +137,7 @@ apply() {
   fi
 
   jq -n --arg b "$cleaned" '{body: $b}' \
-    | gh api -X PATCH "$url" --input - --silent
+    | gh api -X "$method" "$url" --input - --silent
   printf '::notice::removed the attribution footer from %s %s\n' "$kind" "$id"
 }
 
