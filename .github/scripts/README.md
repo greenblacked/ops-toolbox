@@ -62,8 +62,8 @@ since the first read, so a person's edit is not replaced (the run for that edit
 cleans it); the REST API has no conditional write, so this narrows the window
 rather than closing it. A comment or review summary that is only a footer is
 left as it is, because GitHub rejects a blank one. Errors from the API are told
-apart by gh's own error line, which must start with `gh: ` and end in `(HTTP
-404)` or `(HTTP 410)`. On a read, that means the object is gone by the time the
+apart by gh's own error line, which must start with `gh:` and a space and end in
+`(HTTP 404)` or `(HTTP 410)`. On a read, that means the object is gone by the time the
 job runs: the job prints a notice and succeeds. On the write, after two
 successful reads of the same URL, it does not mean deletion; GitHub also
 answers 404 when the token may not write the object, so the job fails with an
