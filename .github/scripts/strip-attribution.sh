@@ -60,7 +60,7 @@ apply() {
   : "${GH_REPO:?GH_REPO is required}"
   [[ "$id" =~ ^[0-9]+$ ]] || { printf '::error::STRIP_ID must be numeric\n' >&2; return 2; }
 
-  local url body cleaned
+  local url body cleaned current
   url="$(endpoint "$kind" "$id")"
   # Read the current text from the API rather than the event payload: an edit
   # that landed between the event and this run is not overwritten.
@@ -71,6 +71,24 @@ apply() {
   # those compares equal and is left alone.
   if [[ "$cleaned" == "$body" ]]; then
     printf 'no attribution footer in %s %s\n' "$kind" "$id"
+    return 0
+  fi
+
+  # A comment cannot be blank: GitHub rejects an empty comment body. A comment
+  # that was only a footer is left for a person to delete.
+  if [[ -z "$cleaned" && ( "$kind" == issue_comment || "$kind" == review_comment ) ]]; then
+    printf '::notice::%s %s holds only an attribution footer; not written back (a comment cannot be blank)\n' "$kind" "$id"
+    return 0
+  fi
+
+  # The write sends the whole body, so read it again just before and step
+  # aside if it changed: a person's edit since the first read must not be
+  # replaced with the older text. That edit raises its own "edited" event, and
+  # the run for it cleans the new text. The REST API has no conditional write,
+  # so this narrows the window rather than closing it.
+  current="$(gh api "$url" --jq '.body // ""')"
+  if [[ "$current" != "$body" ]]; then
+    printf '::notice::%s %s changed while being cleaned; left for the run of that edit\n' "$kind" "$id"
     return 0
   fi
 

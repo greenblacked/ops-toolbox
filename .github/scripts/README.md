@@ -18,7 +18,11 @@ in parentheses, optionally in italics or led by the robot emoji, together with
 the `---` rule directly above it. It is matched by that shape, not by a tool
 name, and only at the very end of the text, so the same words elsewhere are
 kept. Every other byte is kept, and a text without the footer is not written
-back. `STRIP_MODE=filter` reads text on stdin and writes the result to stdout
+back. Before writing, the text is read again, and the write is skipped if it
+changed since the first read, so a person's edit is not replaced (the run for
+that edit cleans it); the REST API has no conditional write, so this narrows
+the window rather than closing it. A comment that is only a footer is left as
+it is, because GitHub rejects a blank comment. `STRIP_MODE=filter` reads text on stdin and writes the result to stdout
 with no network access; `test-env/static/test_strip_attribution.sh` uses it.
 
 A workflow is needed because some hosted tools add the footer on the server
