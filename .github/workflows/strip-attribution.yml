@@ -29,6 +29,19 @@ name: Strip attribution
 # The text being cleaned is read from the API as data and never executed.
 # GITHUB_TOKEN edits do not trigger further workflow runs, so the edit this job
 # makes cannot re-trigger it.
+#
+# By hand (workflow_dispatch): cleans the description of one pull request or
+# issue, for a footer an earlier run missed, without waiting for the daily
+# sweep:
+#   gh workflow run strip-attribution.yml -f kind=pull -f number=123
+# Only people with write access can start it, so it has no fork guard, and it
+# runs the copy of this file and of the script on the branch it is started on
+# (the default branch unless --ref says otherwise). Comments and review
+# summaries are left to the events and to the sweep.
+#
+# Commit messages cannot be cleaned (they are never rewritten); a Co-authored-by
+# trailer in one is refused by commit-trailers.yml, a workflow of its own so
+# that its check reports on every head commit.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
@@ -40,16 +53,39 @@ on:
     types: [created, edited]
   pull_request_review_comment:
     types: [created, edited]
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: What to clean
+        required: true
+        default: pull
+        type: choice
+        options:
+          - pull
+          - issue
+      number:
+        description: Pull request or issue number (digits only)
+        required: true
+        type: string
 
 permissions: {}
 
 concurrency:
   # One run per object, so a quick second edit does not race the first one's
   # write-back. Not cancelled: each run reads the current text from the API.
+  # The key is the object, not the event: a description edit of pull request 42
+  # and a manual run for pull request 42 are both "pull-42", and an issue's
+  # events and a manual run for it are both "issue-42"; a comment and a review
+  # keep their own prefixes and ids. A manual run is keyed by the kind and
+  # number it was given (the other fields are empty then; it is only a label,
+  # and the step checks both before use).
   group: >-
-    strip-attribution-${{ github.event_name }}-${{ github.event.comment.id
+    strip-attribution-${{ github.event_name == 'workflow_dispatch' && inputs.kind
+    || github.event_name == 'pull_request' && 'pull'
+    || github.event_name == 'issues' && 'issue'
+    || github.event_name }}-${{ github.event.comment.id
     || github.event.review.id || github.event.pull_request.number
-    || github.event.issue.number }}
+    || github.event.issue.number || inputs.number }}
   cancel-in-progress: false
 
 jobs:
@@ -57,6 +93,10 @@ jobs:
     name: Strip attribution
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # A manual run always goes ahead: it carries no text to prefilter, it is
+    # limited to people with write access, and it has no pull_request.head to
+    # test. The rest of this condition is for the events.
+    #
     # A fork's pull request, and any run Dependabot raises, gets a read-only
     # token whatever is asked for here; skip those rather than fail. issues and
     # issue_comment carry no pull_request.head and run with master's token.
@@ -74,29 +114,31 @@ jobs:
     # still reads the live text from the API, and a later edit raises its own
     # event.
     if: >-
-      github.actor != 'dependabot[bot]'
-      && ((github.event_name != 'pull_request'
-          && github.event_name != 'pull_request_review'
-          && github.event_name != 'pull_request_review_comment')
-        || github.event.pull_request.head.repo.full_name == github.repository)
-      && contains(
-        (github.event_name == 'pull_request' && github.event.pull_request.body)
-        || (github.event_name == 'pull_request_review'
-          && github.event.review.body)
-        || ((github.event_name == 'issue_comment'
-            || github.event_name == 'pull_request_review_comment')
-          && github.event.comment.body)
-        || (github.event_name == 'issues' && github.event.issue.body)
-        || '',
-        'Generated')
+      github.event_name == 'workflow_dispatch'
+      || (github.actor != 'dependabot[bot]'
+        && ((github.event_name != 'pull_request'
+            && github.event_name != 'pull_request_review'
+            && github.event_name != 'pull_request_review_comment')
+          || github.event.pull_request.head.repo.full_name == github.repository)
+        && contains(
+          (github.event_name == 'pull_request' && github.event.pull_request.body)
+          || (github.event_name == 'pull_request_review'
+            && github.event.review.body)
+          || ((github.event_name == 'issue_comment'
+              || github.event_name == 'pull_request_review_comment')
+            && github.event.comment.body)
+          || (github.event_name == 'issues' && github.event.issue.body)
+          || '',
+          'Generated'))
     permissions:
-      contents: read
-      issues: write
-      pull-requests: write
+      contents: read  # check out the helper script
+      issues: write  # edit issue descriptions and conversation comments
+      pull-requests: write  # edit pull request descriptions, review comments and review summaries
     steps:
       # On the three pull request events this is the pull request's own copy
       # of the script, which the if: above limits to branches pushed by people
-      # with write access; on issues and issue_comment it is master's.
+      # with write access; on issues and issue_comment it is master's; on a
+      # manual run it is the copy on the branch the run was started on.
       - name: Check out the helper script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -106,8 +148,9 @@ jobs:
 
       - name: Strip attribution
         shell: bash
-        # Event fields reach the script through env, never pasted into its
-        # text: a title, body or comment is typed by whoever posted it.
+        # Event fields and inputs reach the script through env, never pasted
+        # into its text: a title, body or comment is typed by whoever posted
+        # it, and an input is typed by whoever started the run.
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -116,8 +159,20 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           COMMENT_ID: ${{ github.event.comment.id }}
           REVIEW_ID: ${{ github.event.review.id }}
+          INPUT_KIND: ${{ inputs.kind }}
+          INPUT_NUMBER: ${{ inputs.number }}
         run: |
           case "$EVENT" in
+            workflow_dispatch)
+              case "$INPUT_KIND" in
+                pull|issue) kind="$INPUT_KIND" ;;
+                *) echo "::error::kind must be pull or issue"; exit 1 ;;
+              esac
+              if [[ ! "$INPUT_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]]; then
+                echo "::error::number must be a pull request or issue number (digits only)"
+                exit 1
+              fi
+              id="$INPUT_NUMBER" ;;
             pull_request)                 kind=pull;           id="$PR_NUMBER" ;;
             issues)                       kind=issue;          id="$ISSUE_NUMBER" ;;
             issue_comment)                kind=issue_comment;  id="$COMMENT_ID" ;;

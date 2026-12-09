@@ -9,7 +9,9 @@ the workflow, so they have no `--help` and are not executable.
 ## `strip-attribution.sh`
 
 Removes a tool attribution footer from the end of one pull request
-description, issue description, review summary or comment.
+description, issue description, review summary or comment, and checks a pull
+request's commits for a `Co-authored-by` trailer (see [Commit check](#commit-check);
+`commit-trailers.yml` runs that part).
 `strip-attribution.yml` runs it, with `STRIP_MODE=apply`, `STRIP_KIND` (`pull`,
 `issue`, `issue_comment`, `review_comment` or `review`), `STRIP_ID` and, for a
 review, `STRIP_PR`, when a description, review summary or comment is opened,
@@ -166,6 +168,100 @@ a write per cleaned object, one listing request per 100 objects, and one reviews
 request per pull request), so such a run reports the failures and exits 1; run
 it again, or with a smaller window. Commit comments, Discussions and release
 notes are not covered, as before.
+
+### Manual run
+
+`strip-attribution.yml` also starts by hand (`workflow_dispatch`), to clean the
+description of one pull request or issue at once, without waiting for the daily
+sweep:
+
+```bash
+gh workflow run strip-attribution.yml -f kind=pull -f number=123
+gh workflow run strip-attribution.yml -f kind=issue -f number=124
+```
+
+`kind` is `pull` or `issue` (choose the one that matches the number: a pull
+request number given as `issue` also works, because a pull request is an issue
+too, but an issue number given as `pull` finds no pull request and ends with a
+notice) and `number` is a whole number of up to ten digits, no leading zero.
+The step checks both from its environment before anything else, and a value
+that does not match fails the run with no API call; an input is never pasted
+into the shell text. The step then runs the helper with `STRIP_MODE=apply`,
+`STRIP_KIND` and `STRIP_ID` like any other event, so the same filter, the same
+re-read before the write and the same error handling apply, and a description
+without a footer is not written back. The job has no text to prefilter and no
+fork guard: only people with write access can start a manual run. It runs the
+copy of the workflow and of the helper on the branch it is started from (the
+default branch unless `--ref` says otherwise). Its concurrency group is the
+object's, not the event's: a manual run for pull request 42 and a description
+edit of pull request 42 are both `pull-42`, and one for issue 42 and that
+issue's own events are both `issue-42`, so two runs never read and write the
+same description at once (the second waits; it is not cancelled, because each
+run reads the live text). A pull request number given as `kind=issue` is the
+one case in a different group. Comments and review summaries are not offered
+here: the events and the sweep cover them.
+
+### Commit check
+
+A commit message is never rewritten, so a `Co-authored-by` trailer in one
+cannot be cleaned up, only refused. `commit-trailers.yml` runs
+`STRIP_MODE=commits` on a pull request event (`opened`, `synchronize` and
+`reopened`; a description edit changes no commit) and fails the check when any
+commit has such a trailer. It is a workflow of its own, like `branch-name.yml`,
+so that its check reports on every head commit. As a job of
+`strip-attribution.yml` it would have been skipped at the job level on
+description edits and on reviews, and GitHub counts a skipped job as passing:
+a failing result on a head commit would have been replaced by a green one on
+the same head without any commit changing. In its own workflow no other event
+can create a check of that name, the job has no job-level `if:` (the
+same-repository and Dependabot conditions are on the steps, so a skipped run
+still reports success, as `ci.yml` and `CONTRIBUTING.md` require of every
+check that may be made required), and its concurrency group
+(`commit-trailers-<pull request number>`, with cancel-in-progress) lets a newer
+push replace the run for the older head. The job needs no write access, so its
+token has `contents: read` and `pull-requests: read` and nothing else. A fork's
+pull request and a Dependabot run report success without checking anything.
+
+The job never checks out the pull request. It checks out the helper from the
+base branch (`github.event.pull_request.base.sha`, sparse, no persisted
+credentials), so the script that runs is the one already on the branch the pull
+request targets, and reads the pull request's commits from the API as data. The
+workflow file itself is still the pull request's own copy, as for every
+`pull_request` workflow. When the base branch's helper has no commit check yet
+(the pull request that adds it, or a pull request into `master` before the
+change is promoted there), the step prints a `::warning::` and succeeds, so
+that the skip shows in the run summary; it fails in every other case. This is
+a fail-open window by design and it needs a follow-up: once `master` has the
+mode (after the first `dev` to `master` promotion that carries it), delete the
+`grep` guard in the step so that the check fails closed.
+
+The check reads `repos/<repo>/pulls/<n>` for the commit count first and fails
+when it is above 250, because the commit list endpoint returns at most 250
+commits and a check that cannot see every commit must not pass. It then reads
+`repos/<repo>/pulls/<n>/commits?per_page=100&page=N`, page by page, and stops at
+the first page of fewer than 100 commits (at most three pages are ever read; a
+third page that is still full fails the check). A commit is flagged when its
+message has a line that starts with `Co-authored-by`, in any letter case,
+followed by spaces or tabs, if any, and a colon: `Co-Authored-By: A`,
+`CO-AUTHORED-BY : A` and `co-authored-by:A` are all caught, and the words
+inside a sentence (`Refuse co-authored-by: trailers`) are not. Every offending
+commit gets its own `::error::Commit <sha7> has a Co-authored-by trailer`, so
+one run names them all, and a closing error says how many. The sha is cut to
+seven characters and checked to be hex before it is printed.
+
+A response that is not a JSON array of commits with text messages (an error
+document, `null`, an element with no commit), a failing read of the count or of
+a page (a 403, a 404, a 5xx), a count that is not a number, and a `STRIP_PR` or
+`GH_REPO` that is malformed all fail the check; the last two before any API
+call. Nothing is ever written.
+
+The rule has no exception: it also fails a trailer naming a person. To clear a
+failing check, remove the trailer from the commit message (`git commit --amend`
+for the last commit, an interactive rebase for an earlier one) and push again,
+or squash the commits. The sweep and the events cannot do this for you.
+
+Inputs, as environment variables: `GH_REPO` (`owner/name`), `STRIP_PR` (the
+pull request number) and `GH_TOKEN`.
 
 ## `stage-stale.sh`
 
