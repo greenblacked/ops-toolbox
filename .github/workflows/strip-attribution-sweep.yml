@@ -1,0 +1,101 @@
+name: Strip attribution sweep
+
+# Finds and removes a tool attribution footer that strip-attribution.yml never
+# saw, across the whole repository: a pull request closed before that workflow
+# existed, a pull request whose head branch lacks it (pull_request events run
+# the pull request's own copy of the workflow), and anything edited while a run
+# was skipped, failed or lost the race with a quick second edit. It reads
+# issues and pull requests, issue comments, review comments and the reviews of
+# every pull request it saw, and removes the footer with the same filter, and
+# the same re-read before the write, that the event-driven job uses. See
+# .github/scripts/README.md for the rules and the limits.
+#
+# Runs daily on a schedule over the last 7 days (a window wider than the
+# interval, so one failed or skipped day is covered by the next), and by hand
+# with a window of your choosing:
+#   gh workflow run strip-attribution-sweep.yml -f since_days=all
+# A scheduled run, and a manual run with no --ref, use the default branch's
+# copy of the workflow and of the script.
+on:
+  schedule:
+    # Off the hour, away from the other scheduled workflows (the top of the
+    # hour is heavily loaded and runs there start late).
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+    inputs:
+      since_days:
+        description: >-
+          Only objects updated in the last N days ("0" or "all": everything;
+          reviews are always read in full for every pull request in the window)
+        required: false
+        default: '7'
+        type: string
+
+permissions: {}
+
+concurrency:
+  # Two sweeps never overlap: the second waits for the first rather than race
+  # its writes. Not cancelled: a sweep that is half done is better finished.
+  group: strip-attribution-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    name: Sweep for attribution footers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Forks have no use for it (GITHUB_TOKEN there cannot write this
+    # repository's objects, and scheduled workflows are off in a fork by
+    # default).
+    if: github.repository == 'greenblacked/ops-toolbox'
+    permissions:
+      contents: read  # check out the helper script
+      issues: write  # edit issue descriptions and conversation comments
+      pull-requests: write  # edit pull request descriptions, review comments and review summaries
+    steps:
+      - name: Check out the helper script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: true
+
+      - name: Work out the window
+        id: window
+        shell: bash
+        # The input reaches the script through env, never pasted into its
+        # text, and is checked before use.
+        env:
+          SINCE_DAYS: ${{ inputs.since_days || '7' }}
+        run: |
+          set -Eeuo pipefail
+          since=""
+          if [[ "$SINCE_DAYS" =~ ^[0-9]{1,4}$ ]]; then
+            if (( 10#$SINCE_DAYS > 0 )); then
+              since="$(date -u -d "$((10#$SINCE_DAYS)) days ago" +%Y-%m-%dT%H:%M:%SZ)"
+            fi
+          elif [[ "$SINCE_DAYS" != all ]]; then
+            echo '::error::since_days must be a whole number of days (up to 4 digits), or "all"'
+            exit 1
+          fi
+          echo "since=$since" >> "$GITHUB_OUTPUT"
+          echo "window: since '${since:-the beginning}'"
+
+      - name: Sweep
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STRIP_SINCE: ${{ steps.window.outputs.since }}
+        run: |
+          rc=0
+          STRIP_MODE=sweep bash .github/scripts/strip-attribution.sh \
+            | tee "$RUNNER_TEMP/sweep.log" || rc=$?
+          {
+            printf '### Strip attribution sweep\n\n'
+            printf 'Objects updated since: %s\n\n' "${STRIP_SINCE:-the beginning}"
+            printf '```text\n'
+            grep '^sweep ' "$RUNNER_TEMP/sweep.log" || true
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"

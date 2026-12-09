@@ -33,8 +33,39 @@
 # cause, a token that may not write; any other gh failure (403, 422, 500)
 # fails the run; only a "gh: " stderr line that ends in (HTTP 404) or
 # (HTTP 410) counts as gone; a warning on stderr of a good read never reaches
-# the written body. The tool name used here is invented on purpose: the filter
-# matches the footer's shape, not a product.
+# the written body. In sweep mode, with gh mocked and each listing page served
+# by its address: a footer is cleaned in each of the five kinds (a pull request
+# and an issue from the same listing are told apart by the pull_request key,
+# and only a pull request has its reviews read); clean bodies cost no write and
+# no read of the object; a full page of 100 is followed by the next page and a
+# short page ends the listing; the page cap warns instead of truncating
+# silently; STRIP_SINCE reaches the three listings that take it and not the
+# reviews; a malformed STRIP_SINCE, GH_REPO or STRIP_MAX_PAGES is refused before
+# any gh call; one failing write, or one failing listing, does not stop the
+# rest and the exit status is 1; a footer-only comment is not blanked; a filter
+# that dies (a perl shim that fails on its Nth call) fails that object with no
+# write, never a blank description, and sweep goes on; after 3 failed listing
+# reads in a row the sweep stops sending requests. The workflow's own run
+# steps are read out of strip-attribution.yml and run with gh mocked, so the
+# text that ships is what is tested: each event still maps to the same kind and
+# id, and a manual run (workflow_dispatch) calls apply for a pull request or an
+# issue with the number it was given, and refuses a malformed number or kind
+# before any gh call. In commits mode, with gh mocked and each page served by
+# its address: a clean pull request passes; a Co-authored-by trailer fails the
+# run and names the commit's short sha (any case, and a space or tab before
+# the colon), while the words inside a sentence are not flagged; more than 250
+# commits fails without reading the list; pages of 100 are followed until a
+# short one; a response that is not a JSON array of commits, a failing read and
+# a malformed pull request number or GH_REPO fail (the last two before any gh
+# call); no write is ever sent; and commit-trailers.yml takes its script from
+# the base branch, never checks out the pull request, runs only on the three
+# pull_request actions that can change the commits, has no job-level if: (so
+# the check reports on every head), cancels the run for an older head, and a
+# skipped (fork or Dependabot) run is made by step-level conditions. The
+# strip-attribution.yml concurrency group is keyed by object, so a manual run
+# and an event on the same description share a group. The tool
+# name used here is invented on purpose: the filter matches the footer's shape,
+# not a product.
 #
 # Bash 3.2 (macOS /bin/bash) is the floor: no associative arrays, no ${v,,},
 # no mapfile or readarray, no negative array indexes, no &>>.
@@ -352,6 +383,13 @@ fi
 #   fail_read_n  "N|spec": only read number N fails
 #   fail_write   every write fails with the spec
 #   warn_read    a good read also prints this line on stderr
+#   fail_write_match  a write whose arguments contain this text fails with the
+#                spec in fail_write_spec (other writes succeed)
+# Sweep tests serve reads by address: when $MOCK/routes exists, a read is
+# answered from routes/KEY, where KEY is the address with every character
+# outside A-Za-z0-9 turned into "_" (see route() below), a read with no route
+# fails loudly, and routes/KEY.fail, if present, makes that read fail with its
+# spec.
 MOCK="$(mktemp -d)"
 trap 'rm -rf "$MOCK"' EXIT
 mkdir -p "$MOCK/bin"
@@ -370,12 +408,27 @@ fail() { # SPEC
   exit 1
 }
 if [[ " $* " == *" -X PATCH "* || " $* " == *" -X PUT "* ]]; then
+  if [[ -f "$MOCK_DIR/fail_write_match" && "$*" == *"$(cat "$MOCK_DIR/fail_write_match")"* ]]; then
+    cat >/dev/null
+    fail "$(cat "$MOCK_DIR/fail_write_spec")"
+  fi
   if [[ -f "$MOCK_DIR/fail_write" ]]; then
     cat >/dev/null
     fail "$(cat "$MOCK_DIR/fail_write")"
   fi
   jq -c . >>"$MOCK_DIR/patches"
   exit 0
+fi
+if [[ -d "$MOCK_DIR/routes" ]]; then
+  key="$(printf '%s' "$2" | tr -c 'A-Za-z0-9' _)"
+  if [[ -f "$MOCK_DIR/routes/$key.fail" ]]; then
+    fail "$(cat "$MOCK_DIR/routes/$key.fail")"
+  fi
+  if [[ -f "$MOCK_DIR/routes/$key" ]]; then
+    cat "$MOCK_DIR/routes/$key"
+    exit 0
+  fi
+  fail "raw|mock gh: no route for $2"
 fi
 n="$(cat "$MOCK_DIR/count" 2>/dev/null || echo 0)"
 n=$((n + 1))
@@ -401,7 +454,8 @@ chmod +x "$MOCK/bin/gh"
 mock_reset() {
   rm -f "$MOCK"/get.* "$MOCK/count" "$MOCK/patches" "$MOCK/calls" \
     "$MOCK/fail_read" "$MOCK/fail_read_n" "$MOCK/fail_write" "$MOCK/warn_read" \
-    "$MOCK/stdout" "$MOCK/stderr"
+    "$MOCK/fail_write_match" "$MOCK/fail_write_spec" "$MOCK/stdout" "$MOCK/stderr"
+  rm -rf "$MOCK/routes"
 }
 
 # apply_case NAME KIND WANT_PATCHES WANT_BODY GET1 [GET2]
@@ -600,6 +654,803 @@ for spec in "bogus|GH_REPO set" "issue|GH_REPO unset"; do
     ok "STRIP_KIND=$kind with $what is refused before any API call"
   fi
 done
+
+# --- sweep mode, with gh mocked ---------------------------------------------
+# route ADDRESS CONTENT: the mock answers a read of ADDRESS with CONTENT.
+route() {
+  mkdir -p "$MOCK/routes"
+  printf '%s' "$2" >"$MOCK/routes/$(printf '%s' "$1" | tr -c 'A-Za-z0-9' _)"
+}
+# route_fail ADDRESS SPEC: a read of ADDRESS fails with the spec ("CODE|msg").
+route_fail() {
+  mkdir -p "$MOCK/routes"
+  printf '%s' "$2" >"$MOCK/routes/$(printf '%s' "$1" | tr -c 'A-Za-z0-9' _).fail"
+}
+# The four listing addresses of repository o/r, page 1 unless given, SINCE (a
+# time or empty) appended the way the script does.
+u_issues()   { printf 'repos/o/r/issues?state=all&per_page=100&page=%s%s' "${1:-1}" "${2:+&since=$2}"; }
+u_icomments() { printf 'repos/o/r/issues/comments?per_page=100&page=%s%s' "${1:-1}" "${2:+&since=$2}"; }
+u_rcomments() { printf 'repos/o/r/pulls/comments?per_page=100&page=%s%s' "${1:-1}" "${2:+&since=$2}"; }
+u_reviews()  { printf 'repos/o/r/pulls/%s/reviews?per_page=100&page=%s' "$1" "${2:-1}"; }
+# sweep_empty [SINCE]: all three since-aware listings empty, page 1.
+sweep_empty() {
+  route "$(u_issues 1 "${1:-}")" '[]'
+  route "$(u_icomments 1 "${1:-}")" '[]'
+  route "$(u_rcomments 1 "${1:-}")" '[]'
+}
+# sweep_run [VAR=value ...]: run the sweep against the mock; sets sweep_rc.
+sweep_run() {
+  sweep_rc=0
+  env PATH="$MOCK/bin:$PATH" MOCK_DIR="$MOCK" STRIP_MODE=sweep GH_REPO=o/r "$@" \
+    bash "$SCRIPT" >"$MOCK/stdout" 2>"$MOCK/stderr" || sweep_rc=$?
+}
+# calls_n TEXT: how many logged gh calls contain TEXT.
+calls_n() {
+  local n=0
+  [[ -f "$MOCK/calls" ]] && n="$(grep -c -F -e "$1" "$MOCK/calls")"
+  printf '%s' "${n:-0}"
+}
+# sweep_verdict NAME PROBLEMS: ok when PROBLEMS is empty, else a failure with
+# the problems and what the run printed.
+sweep_verdict() {
+  if [[ -z "$2" ]]; then
+    ok "$1"
+  else
+    err "$1"
+    printf '%s' "$2" >&2
+    sed 's/^/  stdout: /' "$MOCK/stdout" >&2
+    sed 's/^/  stderr: /' "$MOCK/stderr" >&2
+  fi
+}
+# want_line NAME-FRAGMENT: the stdout holds this exact summary line.
+has_out() { grep -q -x -F -e "$1" "$MOCK/stdout"; }
+
+# jb BODY FILTER: a JSON array from a jq filter in which the word BODY stands for BODY.
+jb() { jq -nc --arg b "$1" "${2//BODY/\$b}"; }
+
+# One footer in each of the five kinds.
+mock_reset
+sweep_empty
+route "$(u_issues)" "$(jb "$withfooter" '[{number:5,body:BODY,pull_request:{url:"x"}},{number:6,body:BODY}]')"
+route "$(u_icomments)" "$(jb "$withfooter" '[{id:11,body:BODY}]')"
+route "$(u_rcomments)" "$(jb "$withfooter" '[{id:12,body:BODY}]')"
+route "$(u_reviews 5)" "$(jb "$withfooter" '[{id:13,body:BODY}]')"
+route repos/o/r/pulls/5 "$withfooter"
+route repos/o/r/issues/6 "$withfooter"
+route repos/o/r/issues/comments/11 "$withfooter"
+route repos/o/r/pulls/comments/12 "$withfooter"
+route repos/o/r/pulls/5/reviews/13 "$withfooter"
+sweep_run
+p=""
+(( sweep_rc == 0 )) || p="$p  exit $sweep_rc, want 0"$'\n'
+[[ "$(calls_n ' -X ')" == 5 ]] || p="$p  $(calls_n ' -X ') writes, want 5"$'\n'
+[[ -f "$MOCK/patches" && "$(grep -c -x -F '{"body":"Body."}' "$MOCK/patches")" == 5 ]] \
+  || p="$p  not all five bodies are the cleaned text"$'\n'
+for want in \
+    'api -X PATCH repos/o/r/pulls/5 --input - --silent' \
+    'api -X PATCH repos/o/r/issues/6 --input - --silent' \
+    'api -X PATCH repos/o/r/issues/comments/11 --input - --silent' \
+    'api -X PATCH repos/o/r/pulls/comments/12 --input - --silent' \
+    'api -X PUT repos/o/r/pulls/5/reviews/13 --input - --silent'; do
+  [[ "$(grep -c -x -F -e "$want" "$MOCK/calls")" == 1 ]] || p="$p  missing call: $want"$'\n'
+done
+[[ "$(calls_n 'pulls/6/reviews')" == 0 && "$(calls_n 'issues/5 ')" == 0 && "$(calls_n 'pulls/6 ')" == 0 ]] \
+  || p="$p  an issue was read as a pull request or the other way round"$'\n'
+[[ "$(calls_n 'pulls/5/reviews?per_page=100&page=1')" == 1 ]] || p="$p  the pull request's reviews were not listed once"$'\n'
+for line in \
+    'sweep pull           scanned 1, cleaned 1, skipped 0, failed 0' \
+    'sweep issue          scanned 1, cleaned 1, skipped 0, failed 0' \
+    'sweep issue_comment  scanned 1, cleaned 1, skipped 0, failed 0' \
+    'sweep review_comment scanned 1, cleaned 1, skipped 0, failed 0' \
+    'sweep review         scanned 1, cleaned 1, skipped 0, failed 0'; do
+  has_out "$line" || p="$p  no summary line: $line"$'\n'
+done
+sweep_verdict "sweep: a footer is cleaned in each of the five kinds, routed to the right address" "$p"
+
+# Clean bodies, a null body and the word in running text cost no write and no read of the object.
+mock_reset
+clean=$'Generated code lives in gen/.\n'
+sweep_empty
+route "$(u_issues)" "$(jb "$clean" '[{number:5,body:BODY,pull_request:{url:"x"}},{number:6,body:null},{number:7,body:""}]')"
+route "$(u_icomments)" "$(jb "$clean" '[{id:11,body:BODY},{id:12,body:"plain"}]')"
+route "$(u_rcomments)" "$(jb "$clean" '[{id:13,body:BODY}]')"
+route "$(u_reviews 5)" "$(jb "$clean" '[{id:14,body:BODY},{id:15,body:null}]')"
+sweep_run
+p=""
+(( sweep_rc == 0 )) || p="$p  exit $sweep_rc, want 0"$'\n'
+[[ "$(calls_n ' -X ')" == 0 ]] || p="$p  a write was sent"$'\n'
+[[ "$(calls_n '--jq')" == 0 ]] || p="$p  an object was read although its body is clean"$'\n'
+has_out 'sweep pull           scanned 1, cleaned 0, skipped 0, failed 0' || p="$p  summary for pull is wrong"$'\n'
+has_out 'sweep issue          scanned 2, cleaned 0, skipped 0, failed 0' || p="$p  summary for issue is wrong"$'\n'
+has_out 'sweep issue_comment  scanned 2, cleaned 0, skipped 0, failed 0' || p="$p  summary for issue_comment is wrong"$'\n'
+has_out 'sweep review         scanned 2, cleaned 0, skipped 0, failed 0' || p="$p  summary for review is wrong"$'\n'
+sweep_verdict "sweep: clean, empty and null bodies are left alone, with no write and no object read" "$p"
+
+# A footer-only comment, review comment or review summary is not blanked; an issue description may be.
+mock_reset
+sweep_empty
+route "$(u_issues)" "$(jb "$footer" '[{number:5,body:BODY,pull_request:{url:"x"}},{number:6,body:BODY}]')"
+route "$(u_icomments)" "$(jb "$footer" '[{id:11,body:BODY}]')"
+route "$(u_rcomments)" "$(jb "$footer" '[{id:12,body:BODY}]')"
+route "$(u_reviews 5)" "$(jb "$footer" '[{id:13,body:BODY}]')"
+route repos/o/r/pulls/5 "$footer"
+route repos/o/r/issues/6 "$footer"
+sweep_run
+p=""
+(( sweep_rc == 0 )) || p="$p  exit $sweep_rc, want 0"$'\n'
+[[ "$(calls_n ' -X ')" == 2 ]] || p="$p  $(calls_n ' -X ') writes, want 2 (the two descriptions)"$'\n'
+[[ -f "$MOCK/patches" && "$(grep -c -x -F '{"body":""}' "$MOCK/patches")" == 2 ]] || p="$p  the descriptions were not written empty"$'\n'
+[[ "$(calls_n 'comments/')" == 0 && "$(calls_n 'reviews/')" == 0 ]] || p="$p  a footer-only comment or review was read for writing"$'\n'
+has_out 'sweep issue_comment  scanned 1, cleaned 0, skipped 1, failed 0' || p="$p  issue_comment was not skipped"$'\n'
+has_out 'sweep review         scanned 1, cleaned 0, skipped 1, failed 0' || p="$p  review was not skipped"$'\n'
+sweep_verdict "sweep: a footer-only comment is not blanked, a footer-only description may be" "$p"
+
+# Paging: a full page of 100 is followed by the next page; a short page stops.
+mock_reset
+sweep_empty
+route "$(u_issues 1)" "$(jq -nc '[range(100) | {number: (. + 1), body: "x"}]')"
+route "$(u_issues 2)" "$(jb "$withfooter" '[{number:200,body:BODY}]')"
+route repos/o/r/issues/200 "$withfooter"
+sweep_run
+p=""
+(( sweep_rc == 0 )) || p="$p  exit $sweep_rc, want 0"$'\n'
+[[ "$(calls_n 'repos/o/r/issues?state=all&per_page=100&page=1')" == 1 \
+  && "$(calls_n 'repos/o/r/issues?state=all&per_page=100&page=2')" == 1 \
+  && "$(calls_n 'repos/o/r/issues?state=all&per_page=100&page=3')" == 0 ]] || p="$p  pages 1 and 2 should be read once, page 3 never"$'\n'
+[[ "$(calls_n ' -X ')" == 1 ]] || p="$p  $(calls_n ' -X ') writes, want 1"$'\n'
+has_out 'sweep issue          scanned 101, cleaned 1, skipped 0, failed 0' || p="$p  summary for issue is wrong"$'\n'
+sweep_verdict "sweep: a full page is followed by the next, a short page stops the listing" "$p"
+
+# A full page then an empty page also stops.
+mock_reset
+sweep_empty
+route "$(u_icomments 1)" "$(jq -nc '[range(100) | {id: (. + 1), body: "x"}]')"
+route "$(u_icomments 2)" '[]'
+sweep_run
+p=""
+(( sweep_rc == 0 )) || p="$p  exit $sweep_rc, want 0"$'\n'
+[[ "$(calls_n 'issues/comments?per_page=100&page=2')" == 1 && "$(calls_n 'issues/comments?per_page=100&page=3')" == 0 ]] \
+  || p="$p  the empty page 2 should end the listing"$'\n'
+sweep_verdict "sweep: an empty page after a full one stops the listing" "$p"
+
+# The page cap warns; it does not truncate silently.
+mock_reset
+sweep_empty
+route "$(u_issues 1)" "$(jq -nc '[range(100) | {number: (. + 1), body: "x"}]')"
+route "$(u_issues 2)" "$(jq -nc '[range(100) | {number: (. + 101), body: "x"}]')"
+sweep_run STRIP_MAX_PAGES=2
+p=""
+(( sweep_rc == 0 )) || p="$p  exit $sweep_rc, want 0"$'\n'
+[[ "$(calls_n 'repos/o/r/issues?state=all&per_page=100&page=3')" == 0 ]] || p="$p  page 3 was read past the cap"$'\n'
+grep -q '^::warning::sweep: repos/o/r/issues stopped after 2 pages' "$MOCK/stderr" || p="$p  no warning that the cap was hit"$'\n'
+sweep_verdict "sweep: the page cap stops the listing with a warning" "$p"
+
+# STRIP_SINCE reaches the listings that take it, and not the reviews, which cannot filter.
+mock_reset
+since=2026-12-01T00:00:00Z
+sweep_empty "$since"
+route "$(u_issues 1 "$since")" "$(jb "$clean" '[{number:5,body:BODY,pull_request:{url:"x"}}]')"
+route "$(u_reviews 5)" '[]'
+sweep_run STRIP_SINCE="$since"
+p=""
+(( sweep_rc == 0 )) || p="$p  exit $sweep_rc, want 0"$'\n'
+[[ "$(calls_n "since=$since")" == 3 ]] || p="$p  since should be on exactly the three listings, got $(calls_n "since=$since")"$'\n'
+[[ "$(calls_n 'pulls/5/reviews?per_page=100&page=1')" == 1 && "$(calls_n 'reviews?per_page=100&page=1&since')" == 0 ]] \
+  || p="$p  the reviews listing must be read once with no since"$'\n'
+sweep_verdict "sweep: STRIP_SINCE is passed to the three listings that filter, not to the reviews" "$p"
+
+# Empty STRIP_SINCE means everything: no since parameter anywhere.
+mock_reset
+sweep_empty
+sweep_run STRIP_SINCE=
+p=""
+(( sweep_rc == 0 )) || p="$p  exit $sweep_rc, want 0"$'\n'
+[[ "$(calls_n 'since')" == 0 ]] || p="$p  an empty STRIP_SINCE was sent"$'\n'
+sweep_verdict "sweep: an empty STRIP_SINCE sends no since parameter" "$p"
+
+# Refused before any gh call.
+for spec in \
+    "STRIP_SINCE=yesterday" \
+    "STRIP_SINCE=2026-12-01" \
+    "STRIP_SINCE=2026-13-01T00:00:00Z" \
+    "STRIP_SINCE=2026-12-01T24:00:00Z" \
+    "STRIP_SINCE=2026-12-01T00:00:00+02:00" \
+    "STRIP_SINCE=2026-12-01T00:00:00Z&per_page=1" \
+    "STRIP_SINCE=2026-12-01T00:00:00Z "$'\n' \
+    "GH_REPO=" \
+    "GH_REPO=o" \
+    "GH_REPO=o/r/x" \
+    "GH_REPO=o/r;x" \
+    "GH_REPO=o/r?x=1" \
+    "GH_REPO=../r" \
+    "GH_REPO=o/.." \
+    "GH_REPO=o /r" \
+    "STRIP_MAX_PAGES=0" \
+    "STRIP_MAX_PAGES=x" \
+    "STRIP_MAX_PAGES=1;2"; do
+  mock_reset
+  sweep_empty
+  rm -f "$MOCK/calls"
+  sweep_run "$spec"
+  label="$(printf '%s' "$spec" | tr '\n' ' ')"
+  if (( sweep_rc == 0 )); then
+    err "sweep: $label is refused"
+  elif [[ -e "$MOCK/calls" ]]; then
+    err "sweep: $label is refused before any API call"
+  else
+    ok "sweep: $label is refused before any API call"
+  fi
+done
+mock_reset
+rm -f "$MOCK/calls"
+if env -u GH_REPO PATH="$MOCK/bin:$PATH" MOCK_DIR="$MOCK" STRIP_MODE=sweep bash "$SCRIPT" >/dev/null 2>&1; then
+  err "sweep: an unset GH_REPO is refused"
+elif [[ -e "$MOCK/calls" ]]; then
+  err "sweep: an unset GH_REPO is refused before any API call"
+else
+  ok "sweep: an unset GH_REPO is refused before any API call"
+fi
+
+# One failing write does not stop the rest; the exit status is 1.
+mock_reset
+sweep_empty
+route "$(u_icomments)" "$(jb "$withfooter" '[{id:21,body:BODY},{id:22,body:BODY},{id:23,body:BODY}]')"
+for id in 21 22 23; do route "repos/o/r/issues/comments/$id" "$withfooter"; done
+printf '%s' 'repos/o/r/issues/comments/22 ' >"$MOCK/fail_write_match"
+printf '%s' '500|Internal Server Error' >"$MOCK/fail_write_spec"
+sweep_run
+p=""
+(( sweep_rc == 1 )) || p="$p  exit $sweep_rc, want 1"$'\n'
+[[ "$(calls_n ' -X ')" == 3 ]] || p="$p  $(calls_n ' -X ') write attempts, want 3 (the sweep went on after the failure)"$'\n'
+[[ -f "$MOCK/patches" && "$(grep -c . "$MOCK/patches")" == 2 ]] || p="$p  want 2 successful writes"$'\n'
+has_out 'sweep issue_comment  scanned 3, cleaned 2, skipped 0, failed 1' || p="$p  summary for issue_comment is wrong"$'\n'
+grep -q '::error::sweep: issue_comment 22 failed' "$MOCK/stderr" || p="$p  the failed object is not named"$'\n'
+sweep_verdict "sweep: one failing write does not stop the rest, and the exit status is 1" "$p"
+
+# A failing listing does not stop the other listings; the exit status is 1.
+mock_reset
+sweep_empty
+route "$(u_issues)" "$(jb "$withfooter" '[{number:6,body:BODY}]')"
+route repos/o/r/issues/6 "$withfooter"
+route_fail "$(u_icomments)" '502|Bad Gateway'
+sweep_run
+p=""
+(( sweep_rc == 1 )) || p="$p  exit $sweep_rc, want 1"$'\n'
+[[ "$(calls_n ' -X ')" == 1 ]] || p="$p  the issue after the failed listing was not cleaned"$'\n'
+[[ "$(calls_n 'pulls/comments?per_page=100&page=1')" == 1 ]] || p="$p  the listing after the failed one was not read"$'\n'
+has_out 'sweep issue_comment  scanned 0, cleaned 0, skipped 0, failed 1' || p="$p  the failed listing is not counted"$'\n'
+sweep_verdict "sweep: a failing listing does not stop the other listings, and the exit status is 1" "$p"
+
+# A response that is not an array is a failure, not a crash or a silent pass.
+mock_reset
+sweep_empty
+route "$(u_rcomments)" '{"message":"Not what was asked"}'
+sweep_run
+p=""
+(( sweep_rc == 1 )) || p="$p  exit $sweep_rc, want 1"$'\n'
+grep -q 'did not return a JSON array' "$MOCK/stderr" || p="$p  no message about the response"$'\n'
+sweep_verdict "sweep: a listing that is not a JSON array fails the sweep" "$p"
+
+# A 404 on a listing is a failure too, and says where to look.
+mock_reset
+sweep_empty
+route_fail "$(u_issues)" '404|Not Found'
+sweep_run
+p=""
+(( sweep_rc == 1 )) || p="$p  exit $sweep_rc, want 1"$'\n'
+grep -q 'check the token permissions' "$MOCK/stderr" || p="$p  the 404 does not point at the token"$'\n'
+sweep_verdict "sweep: a 404 on a listing fails the sweep" "$p"
+
+# An object deleted between the listing and the clean is a notice, not a failure.
+mock_reset
+sweep_empty
+route "$(u_icomments)" "$(jb "$withfooter" '[{id:31,body:BODY}]')"
+route_fail repos/o/r/issues/comments/31 '404|Not Found'
+sweep_run
+p=""
+(( sweep_rc == 0 )) || p="$p  exit $sweep_rc, want 0"$'\n'
+[[ "$(calls_n ' -X ')" == 0 ]] || p="$p  a write was sent for a deleted comment"$'\n'
+sweep_verdict "sweep: an object gone before its clean is not a failure" "$p"
+
+# A perl shim that fails on its Nth call, to kill the filter mid-run. The
+# real perl is found once and run for every other call.
+mkdir -p "$MOCK/shim"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'real=%q\n' "$(command -v perl)"
+  cat <<'PERLSHIM'
+n="$(cat "$MOCK_DIR/perl_count" 2>/dev/null || echo 0)"
+n=$((n + 1))
+printf '%s' "$n" >"$MOCK_DIR/perl_count"
+if [[ "$n" == "${PERL_FAIL_ON:-0}" ]]; then
+  exit 137
+fi
+exec "$real" "$@"
+PERLSHIM
+} >"$MOCK/shim/perl"
+chmod +x "$MOCK/shim/perl"
+
+# The filter dies inside apply() (the second perl call: the first is the
+# sweep's own check): nothing may be written, least of all an empty body over
+# a description, and the object counts as failed. Without -e in the subshell
+# that runs apply(), the empty output was written as {"body":""}.
+rm -f "$MOCK/perl_count"
+mock_reset
+sweep_empty
+route "$(u_issues)" "$(jb "$withfooter" '[{number:5,body:BODY,pull_request:{url:"x"}}]')"
+route "$(u_reviews 5)" '[]'
+route repos/o/r/pulls/5 "$withfooter"
+sweep_run PATH="$MOCK/shim:$MOCK/bin:$PATH" PERL_FAIL_ON=2
+p=""
+(( sweep_rc == 1 )) || p="$p  exit $sweep_rc, want 1"$'\n'
+[[ "$(calls_n ' -X ')" == 0 ]] || p="$p  a write was sent after the filter died (want none)"$'\n'
+[[ ! -f "$MOCK/patches" ]] || p="$p  a body was written: $(cat "$MOCK/patches")"$'\n'
+has_out 'sweep pull           scanned 1, cleaned 0, skipped 0, failed 1' || p="$p  the pull request is not counted as failed, or is counted as cleaned"$'\n'
+grep -q '::error::sweep: pull 5 failed' "$MOCK/stderr" || p="$p  the failed object is not named"$'\n'
+sweep_verdict "sweep: a filter that dies inside the write step fails the object and writes nothing" "$p"
+
+# The filter dies on the sweep's own first look at a body: that object fails,
+# no write, and the next one is still cleaned.
+rm -f "$MOCK/perl_count"
+mock_reset
+sweep_empty
+route "$(u_icomments)" "$(jb "$withfooter" '[{id:41,body:BODY},{id:42,body:BODY}]')"
+route repos/o/r/issues/comments/41 "$withfooter"
+route repos/o/r/issues/comments/42 "$withfooter"
+sweep_run PATH="$MOCK/shim:$MOCK/bin:$PATH" PERL_FAIL_ON=1
+p=""
+(( sweep_rc == 1 )) || p="$p  exit $sweep_rc, want 1"$'\n'
+[[ "$(calls_n ' -X ')" == 1 ]] || p="$p  $(calls_n ' -X ') writes, want 1 (the second comment)"$'\n'
+[[ "$(calls_n 'issues/comments/41')" == 0 ]] || p="$p  the comment whose filter died was read"$'\n'
+has_out 'sweep issue_comment  scanned 2, cleaned 1, skipped 0, failed 1' || p="$p  summary for issue_comment is wrong"$'\n'
+sweep_verdict "sweep: a filter that dies on the first look fails that object, the next is cleaned" "$p"
+rm -f "$MOCK/perl_count"
+
+# Once the API keeps refusing, the sweep stops asking: with every reviews
+# listing failing for 5 pull requests, only 3 reads of reviews are sent (the
+# streak starts with the first failure, the other listings succeeded).
+mock_reset
+sweep_empty
+route "$(u_issues)" "$(jq -nc '[range(1;6) | {number: ., body: "x", pull_request: {url: "x"}}]')"
+for n in 1 2 3 4 5; do route_fail "$(u_reviews "$n")" '403|API rate limit exceeded'; done
+sweep_run
+p=""
+(( sweep_rc == 1 )) || p="$p  exit $sweep_rc, want 1"$'\n'
+[[ "$(calls_n '/reviews?')" == 3 ]] || p="$p  $(calls_n '/reviews?') reviews reads, want 3"$'\n'
+grep -q '::error::sweep: stopped after 3 reads in a row failed' "$MOCK/stderr" || p="$p  no message that the sweep stopped"$'\n'
+has_out 'sweep review         scanned 0, cleaned 0, skipped 0, failed 3' || p="$p  summary for review is wrong"$'\n'
+sweep_verdict "sweep: after 3 failed reads in a row the sweep stops sending requests, and exits 1" "$p"
+
+# A success in between resets the count: two failures, a success, two failures
+# are not three in a row, so all five are read.
+mock_reset
+sweep_empty
+route "$(u_issues)" "$(jq -nc '[range(1;6) | {number: ., body: "x", pull_request: {url: "x"}}]')"
+for n in 1 2 4 5; do route_fail "$(u_reviews "$n")" '502|Bad Gateway'; done
+route "$(u_reviews 3)" '[]'
+sweep_run
+p=""
+(( sweep_rc == 1 )) || p="$p  exit $sweep_rc, want 1"$'\n'
+[[ "$(calls_n '/reviews?')" == 5 ]] || p="$p  $(calls_n '/reviews?') reviews reads, want 5"$'\n'
+if grep -q 'stopped after' "$MOCK/stderr"; then p="$p  stopped though no 3 reads in a row failed"$'\n'; fi
+sweep_verdict "sweep: a good read resets the count of failed reads in a row" "$p"
+
+# --- the workflow's run steps, with gh mocked -------------------------------
+WORKFLOW="$REPO_ROOT/.github/workflows/strip-attribution.yml"
+TRAILERS="$REPO_ROOT/.github/workflows/commit-trailers.yml"
+
+# step_run NAME [FILE]: the text of the run: block of the step called NAME in
+# the workflow FILE (strip-attribution.yml by default), as the runner would hand
+# it to bash (the 10 columns of indentation removed).
+step_run() {
+  awk -v name="      - name: $1" '
+    $0 == name { in_step = 1; next }
+    in_step && /^      - name: / { exit }
+    in_step && /^        run: [|]$/ { in_run = 1; next }
+    in_run {
+      if (substr($0, 1, 10) == "          ") print substr($0, 11)
+      else if ($0 == "") print ""
+      else exit
+    }
+  ' "${2:-$WORKFLOW}"
+}
+strip_step="$(step_run "Strip attribution")"
+commit_step="$(step_run "Check commit messages" "$TRAILERS")"
+if [[ -z "$strip_step" || -z "$commit_step" ]]; then
+  err "the run steps could not be read out of $WORKFLOW"
+fi
+
+# run_step SCRIPT [VAR=value ...]: run a step's text the way the runner does
+# (bash -eo pipefail), from the repository root, against the mock; sets
+# step_rc, and leaves stdout and stderr in $MOCK.
+run_step() {
+  local script="$1"; shift
+  step_rc=0
+  ( cd "$REPO_ROOT" && env PATH="$MOCK/bin:$PATH" MOCK_DIR="$MOCK" GH_REPO=o/r \
+      EVENT='' PR_NUMBER='' ISSUE_NUMBER='' COMMENT_ID='' REVIEW_ID='' \
+      INPUT_KIND='' INPUT_NUMBER='' "$@" \
+      bash -eo pipefail -c "$script" ) >"$MOCK/stdout" 2>"$MOCK/stderr" || step_rc=$?
+}
+
+# Manual run: a valid pull request or issue number reaches apply with the right
+# kind, which reads and writes the right address.
+for kind_addr in pull:pulls issue:issues; do
+  kind="${kind_addr%%:*}"; addr="${kind_addr#*:}"
+  mock_reset
+  printf '%s' "$withfooter" >"$MOCK/get.1"
+  run_step "$strip_step" EVENT=workflow_dispatch INPUT_KIND="$kind" INPUT_NUMBER=42
+  p=""
+  (( step_rc == 0 )) || p="$p  exit $step_rc, want 0"$'\n'
+  grep -q -x -F -e "api -X PATCH repos/o/r/$addr/42 --input - --silent" "$MOCK/calls" 2>/dev/null \
+    || p="$p  no write to repos/o/r/$addr/42"$'\n'
+  [[ "$(calls_n ' -X ')" == 1 ]] || p="$p  $(calls_n ' -X ') writes, want 1"$'\n'
+  [[ -f "$MOCK/patches" && "$(cat "$MOCK/patches")" == '{"body":"Body."}' ]] \
+    || p="$p  the written body is not the cleaned text"$'\n'
+  sweep_verdict "workflow_dispatch: kind=$kind number=42 cleans $addr/42" "$p"
+done
+
+# A number or kind that is malformed is refused before any gh call. The values
+# include shell syntax, to show that nothing in them is run.
+# shellcheck disable=SC2016  # the $(...) is meant literally
+for bad in '' abc 12abc '0' 007 -5 '1 2' '12;touch /tmp/pwn' '../x' '99999999999' '$(id)' '1.5' '+5'; do
+  mock_reset
+  run_step "$strip_step" EVENT=workflow_dispatch INPUT_KIND=pull INPUT_NUMBER="$bad"
+  p=""
+  (( step_rc != 0 )) || p="$p  exit 0, want a failure"$'\n'
+  [[ ! -f "$MOCK/calls" ]] || p="$p  gh was called: $(cat "$MOCK/calls")"$'\n'
+  grep -q '::error::number must be' "$MOCK/stderr" "$MOCK/stdout" || p="$p  no error about the number"$'\n'
+  sweep_verdict "workflow_dispatch: number '$bad' is refused before any gh call" "$p"
+done
+for bad in '' issue_comment review comment 'pull;id' PULL; do
+  mock_reset
+  run_step "$strip_step" EVENT=workflow_dispatch INPUT_KIND="$bad" INPUT_NUMBER=42
+  p=""
+  (( step_rc != 0 )) || p="$p  exit 0, want a failure"$'\n'
+  [[ ! -f "$MOCK/calls" ]] || p="$p  gh was called: $(cat "$MOCK/calls")"$'\n'
+  grep -q '::error::kind must be' "$MOCK/stderr" "$MOCK/stdout" || p="$p  no error about the kind"$'\n'
+  sweep_verdict "workflow_dispatch: kind '$bad' is refused before any gh call" "$p"
+done
+
+# The events keep their mapping: kind and id as before.
+event_case() { # NAME WANT_ADDRESS VAR=value...
+  local name="$1" want="$2"; shift 2
+  mock_reset
+  printf '%s' "$withfooter" >"$MOCK/get.1"
+  run_step "$strip_step" "$@"
+  p=""
+  (( step_rc == 0 )) || p="$p  exit $step_rc, want 0"$'\n'
+  grep -q -x -F -e "api -X ${want%% *} ${want#* } --input - --silent" "$MOCK/calls" 2>/dev/null \
+    || p="$p  no write: $want"$'\n'
+  sweep_verdict "$name" "$p"
+}
+event_case "event pull_request: pull request number" "PATCH repos/o/r/pulls/5" EVENT=pull_request PR_NUMBER=5
+event_case "event issues: issue number" "PATCH repos/o/r/issues/6" EVENT=issues ISSUE_NUMBER=6
+event_case "event issue_comment: comment id" "PATCH repos/o/r/issues/comments/7" EVENT=issue_comment COMMENT_ID=7
+event_case "event pull_request_review_comment: comment id" "PATCH repos/o/r/pulls/comments/8" EVENT=pull_request_review_comment COMMENT_ID=8
+event_case "event pull_request_review: review id and pull request" "PUT repos/o/r/pulls/5/reviews/9" EVENT=pull_request_review REVIEW_ID=9 PR_NUMBER=5
+mock_reset
+run_step "$strip_step" EVENT=schedule
+p=""
+(( step_rc != 0 )) || p="$p  an unexpected event succeeded"$'\n'
+[[ ! -f "$MOCK/calls" ]] || p="$p  gh was called"$'\n'
+sweep_verdict "an unexpected event fails with no gh call" "$p"
+
+# --- commits mode, with gh mocked --------------------------------------------
+# u_commits PR [PAGE]: the address of a page of a pull request's commits.
+u_commits() { printf 'repos/o/r/pulls/%s/commits?per_page=100&page=%s' "$1" "${2:-1}"; }
+# cj SHA:MESSAGE ...: a JSON array of commits. A message may hold \n and \t.
+cj() {
+  local item args=()
+  for item in "$@"; do args+=("$item"); done
+  printf '%s\n' "${args[@]}" | jq -R -s -c '
+    split("\n") | map(select(. != "")) | map(split(":") as $p
+      | {sha: ($p[0] + ("0" * 33))[0:40], commit: {message: ($p[1:] | join(":") | gsub("\\\\n"; "\n") | gsub("\\\\t"; "\t"))}})'
+}
+# nclean N [OFFSET]: a JSON array of N commits with clean messages, shas that
+# start with 1000000+OFFSET.
+nclean() {
+  jq -nc --argjson n "$1" --argjson o "${2:-0}" \
+    '[range($n) | {sha: ((1000000 + $o + .) | tostring + ("0" * 33))[0:40], commit: {message: "Fix a thing"}}]'
+}
+# commits_run PR [VAR=value ...]: run the commit check against the mock; sets
+# commits_rc.
+commits_run() {
+  local pr="$1"; shift
+  commits_rc=0
+  env PATH="$MOCK/bin:$PATH" MOCK_DIR="$MOCK" STRIP_MODE=commits GH_REPO=o/r STRIP_PR="$pr" "$@" \
+    bash "$SCRIPT" >"$MOCK/stdout" 2>"$MOCK/stderr" || commits_rc=$?
+}
+has_err() { grep -q -x -F -e "$1" "$MOCK/stderr"; }
+
+# A clean pull request passes, with one read of its count and one of its commits.
+mock_reset
+route repos/o/r/pulls/5 '3'
+route "$(u_commits 5)" "$(cj 'aaaaaaa:Add the thing' 'bbbbbbb:Fix it\n\nBody of the message.' 'ccccccc:Docs')"
+commits_run 5
+p=""
+(( commits_rc == 0 )) || p="$p  exit $commits_rc, want 0"$'\n'
+has_out 'checked 3 commit(s) of pull request 5: no Co-authored-by trailer' || p="$p  no summary line"$'\n'
+[[ "$(calls_n 'api')" == 2 ]] || p="$p  $(calls_n 'api') gh calls, want 2 (count and one page)"$'\n'
+[[ "$(calls_n ' -X ')" == 0 ]] || p="$p  a write was sent"$'\n'
+grep -q '::error::' "$MOCK/stderr" && p="$p  an error was printed"$'\n'
+sweep_verdict "commits: a clean pull request passes, reads only, one page" "$p"
+
+# A trailer in one commit fails and names its short sha, and only that commit.
+mock_reset
+route repos/o/r/pulls/5 '3'
+route "$(u_commits 5)" "$(cj 'aaaaaaa:Add the thing' 'bbbbbbb:Fix it\n\nCo-authored-by: Pat Example <pat@example.com>' 'ccccccc:Docs')"
+commits_run 5
+p=""
+(( commits_rc == 1 )) || p="$p  exit $commits_rc, want 1"$'\n'
+has_err '::error::Commit bbbbbbb has a Co-authored-by trailer' || p="$p  the commit is not named"$'\n'
+[[ "$(grep -c 'has a Co-authored-by trailer' "$MOCK/stderr")" == 1 ]] || p="$p  more than one commit was named"$'\n'
+grep -q '1 commit(s) of pull request 5 have a Co-authored-by trailer' "$MOCK/stderr" || p="$p  no closing error"$'\n'
+sweep_verdict "commits: a trailer in one commit fails and names its short sha" "$p"
+
+# Case and spacing: every one of these is a trailer; each commit is named.
+mock_reset
+route repos/o/r/pulls/5 '5'
+route "$(u_commits 5)" "$(cj \
+  '1111111:One\n\nCo-Authored-By: A <a@example.com>' \
+  '2222222:Two\n\nCO-AUTHORED-BY: B <b@example.com>' \
+  '3333333:Three\n\nCo-Authored-By : C <c@example.com>' \
+  '4444444:Four\n\nco-authored-by\t: D <d@example.com>' \
+  '5555555:Five\n\nco-authored-by:E <e@example.com>')"
+commits_run 5
+p=""
+(( commits_rc == 1 )) || p="$p  exit $commits_rc, want 1"$'\n'
+for sha in 1111111 2222222 3333333 4444444 5555555; do
+  has_err "::error::Commit $sha has a Co-authored-by trailer" || p="$p  $sha is not named"$'\n'
+done
+has_err '::error::5 commit(s) of pull request 5 have a Co-authored-by trailer; remove the trailer from each commit message (commit --amend or an interactive rebase) and push again' \
+  || p="$p  closing error is wrong"$'\n'
+sweep_verdict "commits: mixed case and a space or tab before the colon are caught" "$p"
+
+# A trailer on the first line of the message (no newline before it) is caught too.
+mock_reset
+route repos/o/r/pulls/5 '1'
+route "$(u_commits 5)" "$(cj 'aaaaaaa:Co-authored-by: A <a@example.com>')"
+commits_run 5
+p=""
+(( commits_rc == 1 )) || p="$p  exit $commits_rc, want 1"$'\n'
+has_err '::error::Commit aaaaaaa has a Co-authored-by trailer' || p="$p  the commit is not named"$'\n'
+sweep_verdict "commits: a trailer on the very first line is caught" "$p"
+
+# The words inside a sentence are not a trailer.
+mock_reset
+route repos/o/r/pulls/5 '4'
+route "$(u_commits 5)" "$(cj \
+  'aaaaaaa:Refuse co-authored-by: trailers in commits' \
+  'bbbbbbb:Docs\n\nThe check looks for a Co-authored-by: line and fails on it.' \
+  'ccccccc:Docs\n\nSee also co-authored-by trailers in the contributing guide.' \
+  'ddddddd:Rename\n\nco-authored-bys are listed. Not a Co-Authored-By header either.')"
+commits_run 5
+p=""
+(( commits_rc == 0 )) || p="$p  exit $commits_rc, want 0"$'\n'
+grep -q '::error::' "$MOCK/stderr" && p="$p  an error was printed"$'\n'
+sweep_verdict "commits: co-authored-by in the middle of a sentence is not flagged" "$p"
+
+# More than 250 commits: refused, and the list is never read. Exactly 250 is
+# read, in three pages.
+mock_reset
+route repos/o/r/pulls/5 '251'
+commits_run 5
+p=""
+(( commits_rc == 1 )) || p="$p  exit $commits_rc, want 1"$'\n'
+has_err '::error::pull request 5 has 251 commits; the API lists at most 250, so they cannot all be checked for a Co-authored-by trailer. Split the pull request.' \
+  || p="$p  no error about the limit"$'\n'
+[[ "$(calls_n '/commits?')" == 0 ]] || p="$p  the commit list was read"$'\n'
+sweep_verdict "commits: more than 250 commits fails without reading the list" "$p"
+
+mock_reset
+route repos/o/r/pulls/5 '250'
+route "$(u_commits 5 1)" "$(nclean 100 0)"
+route "$(u_commits 5 2)" "$(nclean 100 100)"
+route "$(u_commits 5 3)" "$(nclean 50 200)"
+commits_run 5
+p=""
+(( commits_rc == 0 )) || p="$p  exit $commits_rc, want 0"$'\n'
+has_out 'checked 250 commit(s) of pull request 5: no Co-authored-by trailer' || p="$p  no summary line"$'\n'
+[[ "$(calls_n '/commits?')" == 3 ]] || p="$p  $(calls_n '/commits?') pages read, want 3"$'\n'
+sweep_verdict "commits: exactly 250 commits are read in three pages and pass" "$p"
+
+# Paging: a full page of 100 is followed by the next; a short page stops, and a
+# trailer on the second page is found.
+mock_reset
+route repos/o/r/pulls/5 '150'
+route "$(u_commits 5 1)" "$(nclean 100 0)"
+route "$(u_commits 5 2)" "$(jq -c '.[49].commit.message = "Last one\n\nCo-authored-by: A <a@example.com>"' <<<"$(nclean 50 100)")"
+commits_run 5
+p=""
+(( commits_rc == 1 )) || p="$p  exit $commits_rc, want 1"$'\n'
+[[ "$(calls_n "$(u_commits 5 1)")" == 1 && "$(calls_n "$(u_commits 5 2)")" == 1 ]] || p="$p  pages 1 and 2 were not each read once"$'\n'
+[[ "$(calls_n 'page=3')" == 0 ]] || p="$p  a third page was read after a short one"$'\n'
+has_err "::error::Commit $(jq -r '.[49].sha[0:7]' <<<"$(nclean 50 100)") has a Co-authored-by trailer" || p="$p  the commit on page 2 is not named"$'\n'
+sweep_verdict "commits: a full page is followed by the next, a short page ends the listing" "$p"
+
+# Exactly 100 commits: page 2 is read, comes back empty and ends the listing.
+mock_reset
+route repos/o/r/pulls/5 '100'
+route "$(u_commits 5 1)" "$(nclean 100 0)"
+route "$(u_commits 5 2)" '[]'
+commits_run 5
+p=""
+(( commits_rc == 0 )) || p="$p  exit $commits_rc, want 0"$'\n'
+[[ "$(calls_n '/commits?')" == 2 ]] || p="$p  $(calls_n '/commits?') pages read, want 2"$'\n'
+has_out 'checked 100 commit(s) of pull request 5: no Co-authored-by trailer' || p="$p  no summary line"$'\n'
+sweep_verdict "commits: exactly 100 commits end on an empty second page" "$p"
+
+# A third page that is still full cannot be checked (the count and the list
+# disagree, a push between the two reads); it fails rather than pass.
+mock_reset
+route repos/o/r/pulls/5 '250'
+route "$(u_commits 5 1)" "$(nclean 100 0)"
+route "$(u_commits 5 2)" "$(nclean 100 100)"
+route "$(u_commits 5 3)" "$(nclean 100 200)"
+commits_run 5
+p=""
+(( commits_rc == 1 )) || p="$p  exit $commits_rc, want 1"$'\n'
+[[ "$(calls_n 'page=4')" == 0 ]] || p="$p  a fourth page was read"$'\n'
+grep -q 'the commit list is still full after 250 commits' "$MOCK/stderr" || p="$p  no error about the full third page"$'\n'
+sweep_verdict "commits: a full third page fails instead of passing" "$p"
+
+# A response that is not a JSON array of commits fails the check.
+for bad in '{"message":"Server Error","status":"500"}' 'null' '"[]"' '42' '[{"sha":"aaaaaaa"}]' '[1]' '[{"sha":"aaaaaaa","commit":{"message":null}}]' '[{"sha":"aaaaaaa","commit":"x"}]' 'not json'; do
+  mock_reset
+  route repos/o/r/pulls/5 '1'
+  route "$(u_commits 5)" "$bad"
+  commits_run 5
+  p=""
+  (( commits_rc == 1 )) || p="$p  exit $commits_rc, want 1"$'\n'
+  grep -q '::error::.*the commits cannot be checked' "$MOCK/stderr" || p="$p  no error that the commits cannot be checked"$'\n'
+  has_out 'checked' && p="$p  a success line was printed"$'\n'
+  sweep_verdict "commits: response $bad fails the check" "$p"
+done
+
+# The second page not an array fails too, after the first was read.
+mock_reset
+route repos/o/r/pulls/5 '150'
+route "$(u_commits 5 1)" "$(nclean 100 0)"
+route "$(u_commits 5 2)" '{"message":"Bad Gateway"}'
+commits_run 5
+p=""
+(( commits_rc == 1 )) || p="$p  exit $commits_rc, want 1"$'\n'
+grep -q 'did not return a JSON array' "$MOCK/stderr" || p="$p  no error about the array"$'\n'
+sweep_verdict "commits: a second page that is not an array fails the check" "$p"
+
+# API failures fail the check: the count, a page, a count that is not a number.
+mock_reset
+route_fail repos/o/r/pulls/5 '403|Resource not accessible by integration'
+commits_run 5
+p=""
+(( commits_rc == 1 )) || p="$p  exit $commits_rc, want 1"$'\n'
+[[ "$(calls_n '/commits?')" == 0 ]] || p="$p  the list was read after the count failed"$'\n'
+grep -q '::error::could not read pull request 5' "$MOCK/stderr" || p="$p  no error"$'\n'
+sweep_verdict "commits: a failing read of the pull request fails the check" "$p"
+
+mock_reset
+route repos/o/r/pulls/5 '1'
+route_fail "$(u_commits 5)" '404|Not Found'
+commits_run 5
+p=""
+(( commits_rc == 1 )) || p="$p  exit $commits_rc, want 1"$'\n'
+grep -q 'failed; the commits cannot be checked' "$MOCK/stderr" || p="$p  no error"$'\n'
+has_out 'checked' && p="$p  a success line was printed"$'\n'
+sweep_verdict "commits: a 404 on the commit list fails the check, it is not a pass" "$p"
+
+mock_reset
+route repos/o/r/pulls/5 '1'
+route_fail "$(u_commits 5)" '500|Server Error'
+commits_run 5
+p=""
+(( commits_rc == 1 )) || p="$p  exit $commits_rc, want 1"$'\n'
+sweep_verdict "commits: a 500 on the commit list fails the check" "$p"
+
+for bad in abc '' '-1' '1.5' 'null'; do
+  mock_reset
+  route repos/o/r/pulls/5 "$bad"
+  commits_run 5
+  p=""
+  (( commits_rc == 1 )) || p="$p  exit $commits_rc, want 1"$'\n'
+  grep -q 'the commit count in the response is not a number' "$MOCK/stderr" || p="$p  no error about the count"$'\n'
+  [[ "$(calls_n '/commits?')" == 0 ]] || p="$p  the list was read"$'\n'
+  sweep_verdict "commits: a commit count of '$bad' fails the check" "$p"
+done
+
+# A malformed pull request number, or repository, is refused before any gh call.
+# shellcheck disable=SC2016  # the $(...) is meant literally
+for bad in '' abc '0' 007 -1 '5x' '5/commits' '1 2' '5;id' '$(id)' '99999999999'; do
+  mock_reset
+  commits_run "$bad"
+  p=""
+  (( commits_rc == 2 )) || p="$p  exit $commits_rc, want 2"$'\n'
+  [[ ! -f "$MOCK/calls" ]] || p="$p  gh was called: $(cat "$MOCK/calls")"$'\n'
+  grep -q '::error::STRIP_PR must be a pull request number' "$MOCK/stderr" || p="$p  no error about the number"$'\n'
+  sweep_verdict "commits: pull request number '$bad' is refused before any gh call" "$p"
+done
+for bad in '' 'o' 'o/r/x' '../r' 'o/..' 'o r/x'; do
+  mock_reset
+  commits_run 5 GH_REPO="$bad"
+  p=""
+  (( commits_rc == 2 )) || p="$p  exit $commits_rc, want 2"$'\n'
+  [[ ! -f "$MOCK/calls" ]] || p="$p  gh was called"$'\n'
+  sweep_verdict "commits: GH_REPO '$bad' is refused before any gh call" "$p"
+done
+
+# The commit-trailers.yml job: its step skips when the base branch's helper has no
+# commit check yet, and otherwise runs it with the pull request number.
+mock_reset
+route repos/o/r/pulls/5 '1'
+route "$(u_commits 5)" "$(cj 'aaaaaaa:Fix it')"
+run_step "$commit_step" PR_NUMBER=5
+p=""
+(( step_rc == 0 )) || p="$p  exit $step_rc, want 0"$'\n'
+grep -q -x -F 'checked 1 commit(s) of pull request 5: no Co-authored-by trailer' "$MOCK/stdout" || p="$p  the check did not run"$'\n'
+sweep_verdict "check-commits step: runs the commit check for the pull request number" "$p"
+
+mock_reset
+route repos/o/r/pulls/5 '1'
+route "$(u_commits 5)" "$(cj 'aaaaaaa:Fix it\n\nCo-authored-by: A <a@example.com>')"
+run_step "$commit_step" PR_NUMBER=5
+p=""
+(( step_rc != 0 )) || p="$p  the step passed with a trailer in a commit"$'\n'
+sweep_verdict "check-commits step: a trailer fails the step" "$p"
+
+mock_reset
+base_copy="$(mktemp -d)"
+mkdir -p "$base_copy/.github/scripts"
+printf '%s\n' '# an older helper with no commit check' >"$base_copy/.github/scripts/strip-attribution.sh"
+step_rc=0
+( cd "$base_copy" && env PATH="$MOCK/bin:$PATH" MOCK_DIR="$MOCK" GH_REPO=o/r PR_NUMBER=5 \
+    bash -eo pipefail -c "$commit_step" ) >"$MOCK/stdout" 2>"$MOCK/stderr" || step_rc=$?
+p=""
+(( step_rc == 0 )) || p="$p  exit $step_rc, want 0"$'\n'
+grep -q '::warning::the base branch' "$MOCK/stdout" || p="$p  no warning"$'\n'
+[[ ! -f "$MOCK/calls" ]] || p="$p  gh was called"$'\n'
+rm -rf "$base_copy"
+sweep_verdict "check-commits step: skipped, with a warning, when the base helper has no commit check" "$p"
+
+# The workflow never checks out or runs the pull request's code: its checkout is
+# of the base commit, it has no pull_request_target trigger, and it holds no
+# pull request head reference at all beyond the same-repository test.
+code="$(grep -v '^ *#' "$TRAILERS")"
+p=""
+[[ -n "$code" ]] || p="$p  commit-trailers.yml is not readable"$'\n'
+# shellcheck disable=SC2016  # a workflow expression, not a shell one
+grep -q 'ref: \${{ github.event.pull_request.base.sha }}' <<<"$code" || p="$p  the checkout is not of the base commit"$'\n'
+grep -q -i 'head' <<<"$(grep -v 'head.repo.full_name == github.repository' <<<"$code")" && p="$p  the workflow mentions the pull request head"$'\n'
+grep -q 'persist-credentials: false' <<<"$code" || p="$p  the checkout keeps credentials"$'\n'
+grep -q 'pull_request_target' <<<"$code" && p="$p  the workflow uses pull_request_target"$'\n'
+grep -q 'contents: read' <<<"$code" && grep -q 'pull-requests: read' <<<"$code" && ! grep -q ': write' <<<"$code" || p="$p  the job's permissions are not read-only"$'\n'
+sweep_verdict "commit-trailers.yml: base-branch script, read-only token, no pull request head" "$p"
+
+# The check must report on every head: the only trigger is pull_request with the
+# three actions that can change the commits, no job has a job-level if: (the
+# same-repository and Dependabot conditions are on the steps), and a newer push
+# cancels the run for the older head.
+p=""
+[[ "$(grep -c '^on:' <<<"$code")" == 1 ]] || p="$p  not exactly one on:"$'\n'
+[[ "$(awk '/^on:/ { on = 1; next } on && /^[^ ]/ { exit } on && /^  [a-z_]+:/ { n++ } END { print n + 0 }' <<<"$code")" == 1 ]] || p="$p  more than one trigger"$'\n'
+grep -q -x '    types: \[opened, synchronize, reopened\]' <<<"$code" || p="$p  the actions are not opened, synchronize, reopened"$'\n'
+grep -q -E '^    if:' <<<"$code" && p="$p  a job-level if: is present"$'\n'
+[[ "$(grep -c -E '^        if: ' <<<"$code")" == 2 ]] || p="$p  the two steps do not both carry the if: guard"$'\n'
+[[ "$(grep -c "^        if: github.actor != 'dependabot\[bot\]' && github.event.pull_request.head.repo.full_name == github.repository\$" <<<"$code")" == 2 ]] || p="$p  a step guard is not the Dependabot and same-repository test"$'\n'
+grep -q -x 'permissions: {}' <<<"$code" || p="$p  the workflow has no empty top-level permissions"$'\n'
+grep -q -E '^  group: commit-trailers-\$\{\{ github.event.pull_request.number \}\}$' <<<"$code" || p="$p  the concurrency group is not per pull request"$'\n'
+grep -q -x '  cancel-in-progress: true' <<<"$code" || p="$p  a newer push does not cancel the older run"$'\n'
+# the old job is gone from strip-attribution.yml, so no skipped check of that name can come from it
+grep -q 'check-commits' <(grep -v '^ *#' "$WORKFLOW") && p="$p  strip-attribution.yml still has the commit job"$'\n'
+sweep_verdict "commit-trailers.yml: reports on every head (own workflow, no job-level if, cancels older runs)" "$p"
+
+# strip-attribution.yml: the concurrency group is the object's, not the
+# event's, so a manual run and an event on the same description share it.
+sa="$(grep -v '^ *#' "$WORKFLOW")"
+p=""
+grep -q "inputs.kind" <<<"$(awk '/^concurrency:/ { on = 1 } on && /^jobs:/ { exit } on' <<<"$sa")" || p="$p  the group does not use the manual run's kind"$'\n'
+grep -q "github.event_name == 'pull_request' && 'pull'" <<<"$sa" || p="$p  a pull_request event is not keyed as pull"$'\n'
+grep -q "github.event_name == 'issues' && 'issue'" <<<"$sa" || p="$p  an issues event is not keyed as issue"$'\n'
+grep -q 'cancel-in-progress: false' <<<"$sa" || p="$p  runs are cancelled"$'\n'
+sweep_verdict "strip-attribution.yml: concurrency group is keyed by object" "$p"
 
 printf '%d checks, %d failed\n' "$checks" "$failures"
 (( failures == 0 ))

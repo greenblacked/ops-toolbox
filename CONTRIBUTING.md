@@ -503,6 +503,14 @@ Dependabot version-update pull requests target `dev` too. Security-update
 pull requests, if enabled in the repository settings, ignore `target-branch`
 and still open against `master`, so merge `master` back into `dev` after one.
 
+A pull request from a branch in this repository is also refused when any of its
+commits has a `Co-authored-by` trailer (the
+[`Commit trailers`](.github/workflows/commit-trailers.yml) workflow; more than
+250 commits fail too, because the API lists no more). A commit message is never
+rewritten for you: remove the trailer with `git commit --amend` or an
+interactive rebase and push again. See
+[the commit check](.github/scripts/README.md#commit-check).
+
 ## Branch names
 
 A branch is `<type>/<slug>`: the type says what kind of change it is, the slug

@@ -41,17 +41,54 @@
 # that fails the run with an ::error:: that says so. Any other API failure
 # fails the run.
 #
+# Sweep. The event-driven runs only see what changes while they exist. A
+# sweep (STRIP_MODE=sweep, run daily and by hand by strip-attribution-sweep.yml)
+# covers what they never saw: a pull request closed before the workflow
+# existed, a pull request whose head branch lacks the workflow (pull_request
+# events run the pull request's own copy), and anything edited while a run was
+# skipped or failed. It lists issues and pull requests, issue comments, review
+# comments and, for every pull request seen, its reviews, page by page, cleans
+# each body with the same filter and writes back through apply() only when the
+# text changed, so every rule above holds for it too. One object that fails
+# does not stop the rest; the summary says how many of each kind were scanned,
+# cleaned, skipped and failed, and the exit status is 1 if any failed. After 3
+# listing reads in a row fail (a rate limit, an outage) it stops asking.
+#
+# Commit check. Commit messages are never rewritten, so a Co-authored-by
+# trailer in one can only be refused, not removed. STRIP_MODE=commits (run by
+# commit-trailers.yml on a pull request) reads the
+# pull request's commit count, then its commits page by page, and exits 1 with
+# an ::error:: naming each commit whose message has a line that starts with
+# "Co-authored-by", in any case, then optional blanks and a colon. Text that
+# only mentions the words in a sentence does not count. It never reads the
+# pull request's files and runs none of its code. The commit list endpoint
+# returns at most 250 commits, so a pull request with more is refused too: the
+# rest could not be checked. A response that is not a JSON array fails the
+# check rather than pass it.
+#
 # Inputs (environment):
 #   STRIP_MODE  "filter": read text on stdin, write the cleaned text to stdout
 #               (no network; what the tests use). "apply": fetch, clean and
-#               write back the object named below with gh api.
+#               write back the object named below with gh api. "sweep": find
+#               and clean every object in GH_REPO (see Sweep above).
+#               "commits": check the commit messages of pull request STRIP_PR
+#               (see Commit check above).
 #   STRIP_KIND  apply only: pull | issue | issue_comment | review_comment |
 #               review (a pull request review's summary)
 #   STRIP_ID    apply only: the pull request or issue number, or the comment
 #               or review id
-#   STRIP_PR    apply only, review only: the pull request number
-#   GH_REPO     apply only: owner/name
-#   GH_TOKEN    apply only: a token with issues: write and pull-requests: write
+#   STRIP_PR    apply, review only: the pull request number. commits: the pull
+#               request to check
+#   GH_REPO     apply, sweep and commits: owner/name
+#   GH_TOKEN    apply and sweep: a token with issues: write and
+#               pull-requests: write. commits: contents: read and
+#               pull-requests: read are enough
+#   STRIP_SINCE sweep only, optional: only objects updated at or after this
+#               UTC time, like 2026-12-01T00:00:00Z. Empty or unset: everything.
+#               Reviews have no such filter in the API, so the reviews of every
+#               pull request the issues listing returned are read in full.
+#   STRIP_MAX_PAGES  sweep only, optional: pages of 100 read per listing before
+#               it stops with a ::warning:: (default 100).
 set -Eeuo pipefail
 
 strip_attribution() {
@@ -309,8 +346,314 @@ apply() {
   printf '::notice::removed the attribution footer from %s %s\n' "$kind" "$id"
 }
 
+# --- sweep ------------------------------------------------------------------
+SWEEP_KINDS="pull issue issue_comment review_comment review"
+
+# After this many listing reads in a row that fail (a rate limit, an outage),
+# the sweep stops asking: more requests would only fail again and, while rate
+# limited, count against the repository.
+SWEEP_MAX_FAIL_STREAK=3
+SWEEP_FAIL_STREAK=0
+SWEEP_STOP_SAID=0
+
+# bump FIELD KIND [N]: add N (default 1) to the counter FIELD_KIND.
+bump() {
+  local v="$1_$2"
+  printf -v "$v" '%d' $(( ${!v} + ${3:-1} ))
+}
+
+# sweep_item KIND ID PR BODY: clean one object whose body holds the word
+# "Generated". The filter decides, and apply() does the write, with its
+# re-read and its handling of deleted objects; an object whose body the filter
+# leaves alone costs no API call.
+sweep_item() {
+  local kind="$1" id="$2" pr="$3" body="$4" cleaned rc=0
+  if [[ ! "$id" =~ ^[0-9]+$ ]]; then
+    printf '::error::sweep: %s with a non-numeric id %q skipped\n' "$kind" "$id" >&2
+    bump failed "$kind"
+    return 0
+  fi
+  # A filter that dies (killed, out of memory) fails this object, not the
+  # sweep; nothing has been written yet.
+  if ! cleaned="$(printf '%s' "$body" | strip_attribution)"; then
+    printf '::error::sweep: %s %s failed; the filter did not finish\n' "$kind" "$id" >&2
+    bump failed "$kind"
+    return 0
+  fi
+  [[ "$cleaned" != "$body" ]] || return 0
+  # A comment or a review summary cannot be blank (GitHub rejects it), so one
+  # that is only a footer is left for a person, the same as apply() does.
+  if [[ -z "$cleaned" && "$kind" != pull && "$kind" != issue ]]; then
+    printf '::notice::%s %s holds only an attribution footer; not written back (it cannot be blank)\n' "$kind" "$id"
+    bump skipped "$kind"
+    return 0
+  fi
+  # A subshell, so apply()'s trap and its variables stay out of the sweep. The
+  # outer -e is off so that the status can be read, and a subshell inherits
+  # that, so -e is turned back on inside: as in apply mode, a filter that dies
+  # inside apply() must stop it before the write, not leave an empty text to
+  # be written over a description. The subshell is not part of an || or if,
+  # which would switch -e off again.
+  set +e
+  (
+    set -e
+    # shellcheck disable=SC2030  # commits() reads STRIP_PR, but a sweep never runs it
+    export STRIP_KIND="$kind" STRIP_ID="$id" STRIP_PR="$pr"
+    apply
+  ) </dev/null >"$SWEEP_TMP/apply.out"
+  rc=$?
+  set -e
+  cat "$SWEEP_TMP/apply.out"
+  if (( rc != 0 )); then
+    printf '::error::sweep: %s %s failed\n' "$kind" "$id" >&2
+    bump failed "$kind"
+  elif grep -q '^::notice::removed the attribution footer from ' "$SWEEP_TMP/apply.out"; then
+    bump cleaned "$kind"
+  fi
+}
+
+# sweep_listing MODE PATH [PR]: read one listing page by page (per_page=100,
+# page=N; never gh's --paginate, so the cap below is ours) and clean what it
+# holds. MODE is issues (issues and pull requests together: an item with a
+# pull_request key is a pull request), issue_comment, review_comment or review
+# (the reviews of pull request PR). It stops at the first page of fewer than
+# 100 items, or at STRIP_MAX_PAGES with a warning. Pull request numbers seen
+# in the issues listing are appended to $SWEEP_TMP/prs.
+sweep_listing() {
+  local mode="$1" path="$2" pr="${3:-}"
+  local lkind="$mode" page=1 url q rc total npull k id body rec
+  [[ "$mode" != issues ]] || lkind=issue
+  while :; do
+    q="per_page=100&page=$page"
+    [[ "$mode" != issues ]] || q="state=all&$q"
+    [[ -z "${SWEEP_SINCE:-}" || "$mode" == review ]] || q="$q&since=$SWEEP_SINCE"
+    url="$path?$q"
+    rc=0
+    gh_api "$url" >"$SWEEP_TMP/page.json" || rc=$?
+    if (( rc == 44 )); then
+      cat "$GH_ERR" >&2
+      printf '::error::sweep: %s answered HTTP 404 or 410; check the token permissions and GH_REPO\n' "$url" >&2
+    fi
+    if (( rc == 0 )) && ! jq -e 'type == "array"' "$SWEEP_TMP/page.json" >/dev/null 2>&1; then
+      printf '::error::sweep: %s did not return a JSON array\n' "$url" >&2
+      rc=1
+    fi
+    if (( rc != 0 )); then
+      printf '::error::sweep: reading %s failed; the rest of that listing was not scanned\n' "$url" >&2
+      bump failed "$lkind"
+      SWEEP_FAIL_STREAK=$((SWEEP_FAIL_STREAK + 1))
+      return 0
+    fi
+    SWEEP_FAIL_STREAK=0
+
+    total="$(jq -r 'length' "$SWEEP_TMP/page.json")"
+    npull="$(jq -r '[.[] | select((.pull_request // null) != null)] | length' "$SWEEP_TMP/page.json")"
+    if [[ "$mode" == issues ]]; then
+      bump scanned pull "$npull"
+      bump scanned issue $(( total - npull ))
+      jq -r '.[] | select((.pull_request // null) != null) | .number' "$SWEEP_TMP/page.json" >>"$SWEEP_TMP/prs"
+    else
+      bump scanned "$mode" "$total"
+    fi
+
+    # Only a body with the word "Generated" can hold a footer, so the rest
+    # never reach the shell; the filter still decides which of these change.
+    jq -c --arg mode "$mode" '
+      .[]
+      | select(((.body // "") | type) == "string" and ((.body // "") | contains("Generated")))
+      | { k: (if $mode != "issues" then $mode
+              elif (.pull_request // null) != null then "pull" else "issue" end),
+          id: (if $mode == "issues" then .number else .id end),
+          body: .body }' "$SWEEP_TMP/page.json" >"$SWEEP_TMP/recs.json"
+    while IFS= read -r rec; do
+      k="$(jq -r '.k' <<<"$rec")"
+      id="$(jq -r '.id' <<<"$rec")"
+      body="$(jq -r '.body' <<<"$rec")"
+      sweep_item "$k" "$id" "$pr" "$body"
+    done <"$SWEEP_TMP/recs.json"
+
+    (( total >= 100 )) || return 0
+    if (( page >= SWEEP_MAX_PAGES )); then
+      printf '::warning::sweep: %s stopped after %d pages of 100; later items were not scanned. Run again with a later STRIP_SINCE, or raise STRIP_MAX_PAGES.\n' "$path" "$page" >&2
+      return 0
+    fi
+    page=$((page + 1))
+  done
+}
+
+# sweep_tripped: true once SWEEP_MAX_FAIL_STREAK listing reads in a row failed;
+# the first call after that says so. The caller skips what is left.
+sweep_tripped() {
+  (( SWEEP_FAIL_STREAK >= SWEEP_MAX_FAIL_STREAK )) || return 1
+  if (( SWEEP_STOP_SAID == 0 )); then
+    SWEEP_STOP_SAID=1
+    printf '::error::sweep: stopped after %d reads in a row failed (rate limit or outage?); the rest was not scanned\n' \
+      "$SWEEP_FAIL_STREAK" >&2
+  fi
+}
+
+# require_repo: GH_REPO is set and is owner/name, with neither part "." or "..".
+require_repo() {
+  [[ -n "${GH_REPO:-}" ]] || { printf '::error::GH_REPO is required\n' >&2; return 2; }
+  local repo_re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+  if [[ ! "$GH_REPO" =~ $repo_re || "${GH_REPO%%/*}" == . || "${GH_REPO%%/*}" == .. \
+        || "${GH_REPO#*/}" == . || "${GH_REPO#*/}" == .. ]]; then
+    printf '::error::GH_REPO must be owner/name\n' >&2
+    return 2
+  fi
+}
+
+sweep() {
+  require_repo || return 2
+  local since_re='^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$'
+  SWEEP_SINCE="${STRIP_SINCE:-}"
+  if [[ -n "$SWEEP_SINCE" && ! "$SWEEP_SINCE" =~ $since_re ]]; then
+    printf '::error::STRIP_SINCE must be a UTC time like 2026-12-01T00:00:00Z, or empty\n' >&2
+    return 2
+  fi
+  SWEEP_MAX_PAGES="${STRIP_MAX_PAGES:-100}"
+  if [[ ! "$SWEEP_MAX_PAGES" =~ ^[1-9][0-9]{0,3}$ ]]; then
+    printf '::error::STRIP_MAX_PAGES must be a whole number from 1 to 9999\n' >&2
+    return 2
+  fi
+
+  SWEEP_TMP="$(mktemp -d)"
+  GH_ERR="$SWEEP_TMP/gh_err"
+  trap 'rm -rf "$SWEEP_TMP"' EXIT
+  : >"$SWEEP_TMP/prs"
+  local k pr failed_total=0
+  for k in $SWEEP_KINDS; do
+    printf -v "scanned_$k" '%d' 0
+    printf -v "cleaned_$k" '%d' 0
+    printf -v "skipped_$k" '%d' 0
+    printf -v "failed_$k" '%d' 0
+  done
+
+  printf 'sweep of %s, objects updated since %s\n' "$GH_REPO" "${SWEEP_SINCE:-the beginning}"
+  sweep_listing issues "repos/$GH_REPO/issues"
+  sweep_tripped || sweep_listing issue_comment "repos/$GH_REPO/issues/comments"
+  sweep_tripped || sweep_listing review_comment "repos/$GH_REPO/pulls/comments"
+  # Reviews have no since filter, so every pull request the issues listing
+  # returned (which did honour it) has its reviews read.
+  sort -un "$SWEEP_TMP/prs" >"$SWEEP_TMP/prs.sorted"
+  while IFS= read -r pr; do
+    [[ "$pr" =~ ^[0-9]+$ ]] || continue
+    ! sweep_tripped || break
+    sweep_listing review "repos/$GH_REPO/pulls/$pr/reviews" "$pr"
+  done <"$SWEEP_TMP/prs.sorted"
+
+  for k in $SWEEP_KINDS; do
+    local s="scanned_$k" c="cleaned_$k" sk="skipped_$k" f="failed_$k"
+    printf 'sweep %-14s scanned %d, cleaned %d, skipped %d, failed %d\n' \
+      "$k" "${!s}" "${!c}" "${!sk}" "${!f}"
+    failed_total=$((failed_total + ${!f}))
+  done
+  if (( failed_total > 0 )); then
+    printf '::error::sweep: %d object(s) or listing(s) failed; see the messages above\n' "$failed_total" >&2
+    return 1
+  fi
+}
+
+# --- commit check -----------------------------------------------------------
+# The list endpoint returns at most this many commits of a pull request, 100 a
+# page, so no more than three pages are ever read.
+COMMITS_LIMIT=250
+COMMITS_PER_PAGE=100
+
+# commits: fail if a commit of pull request $STRIP_PR has a Co-authored-by
+# trailer line, or if the commits cannot all be read. Read-only: no write is
+# ever sent. Every ::error:: that fails the check is printed, so one run names
+# every offending commit.
+commits() {
+  # sweep_item's export of STRIP_PR lives in a subshell and never runs here.
+  # shellcheck disable=SC2031
+  local pr="${STRIP_PR:-}"
+  require_repo || return 2
+  if [[ ! "$pr" =~ ^[1-9][0-9]{0,9}$ ]]; then
+    printf '::error::STRIP_PR must be a pull request number (digits only)\n' >&2
+    return 2
+  fi
+
+  local tmp count rc=0 page=1 url total sha found=0 checked=0
+  # Global, because the trap runs after this function has returned.
+  COMMITS_TMP="$(mktemp -d)"
+  tmp="$COMMITS_TMP"
+  GH_ERR="$tmp/gh_err"
+  trap 'rm -rf "$COMMITS_TMP"' EXIT
+
+  # The count first: past the endpoint's cap the list is silently cut short,
+  # and a check that cannot see every commit must not pass.
+  count="$(gh_api "repos/$GH_REPO/pulls/$pr" --jq '.commits')" || rc=$?
+  if (( rc != 0 )); then
+    (( rc != 44 )) || cat "$GH_ERR" >&2
+    printf '::error::could not read pull request %s (a 404 can mean the token may not read it)\n' "$pr" >&2
+    return 1
+  fi
+  if [[ ! "$count" =~ ^[0-9]{1,9}$ ]]; then
+    printf '::error::pull request %s: the commit count in the response is not a number\n' "$pr" >&2
+    return 1
+  fi
+  if (( 10#$count > COMMITS_LIMIT )); then
+    printf '::error::pull request %s has %d commits; the API lists at most %d, so they cannot all be checked for a Co-authored-by trailer. Split the pull request.\n' \
+      "$pr" "$((10#$count))" "$COMMITS_LIMIT" >&2
+    return 1
+  fi
+
+  while :; do
+    url="repos/$GH_REPO/pulls/$pr/commits?per_page=$COMMITS_PER_PAGE&page=$page"
+    rc=0
+    gh_api "$url" >"$tmp/page.json" || rc=$?
+    if (( rc != 0 )); then
+      (( rc != 44 )) || cat "$GH_ERR" >&2
+      printf '::error::reading %s failed; the commits cannot be checked\n' "$url" >&2
+      return 1
+    fi
+    if ! jq -e 'type == "array"' "$tmp/page.json" >/dev/null 2>&1; then
+      printf '::error::%s did not return a JSON array; the commits cannot be checked\n' "$url" >&2
+      return 1
+    fi
+    # Every element must be a commit with a text message; anything else (an
+    # error document in an array, say) is not evidence that the commits are clean.
+    if ! jq -e 'all(.[]; ((.commit.message? // null) | type) == "string")' "$tmp/page.json" >/dev/null 2>&1; then
+      printf '::error::%s: an element of the response is not a commit with a message; the commits cannot be checked\n' "$url" >&2
+      return 1
+    fi
+    total="$(jq -r 'length' "$tmp/page.json")"
+    checked=$((checked + total))
+    # A (^|\n) anchor, so a line has to start with the word: the same words
+    # inside a sentence do not match. The sha is cut to 7 characters here and
+    # checked below, so nothing but hex reaches a workflow command.
+    if ! jq -r '.[]
+        | select(.commit.message | test("(^|\n)co-authored-by[ \t]*:"; "i"))
+        | ((.sha // "") | tostring | .[0:7])' "$tmp/page.json" >"$tmp/hits"; then
+      printf '::error::%s: the response could not be read; the commits cannot be checked\n' "$url" >&2
+      return 1
+    fi
+    while IFS= read -r sha; do
+      [[ "$sha" =~ ^[0-9a-f]{7}$ ]] || sha="(unknown sha)"
+      printf '::error::Commit %s has a Co-authored-by trailer\n' "$sha" >&2
+      found=$((found + 1))
+    done <"$tmp/hits"
+
+    (( total >= COMMITS_PER_PAGE )) || break
+    if (( page * COMMITS_PER_PAGE >= COMMITS_LIMIT )); then
+      printf '::error::pull request %s: the commit list is still full after %d commits; the rest cannot be checked\n' "$pr" "$COMMITS_LIMIT" >&2
+      return 1
+    fi
+    page=$((page + 1))
+  done
+
+  if (( found > 0 )); then
+    printf '::error::%d commit(s) of pull request %s have a Co-authored-by trailer; remove the trailer from each commit message (commit --amend or an interactive rebase) and push again\n' "$found" "$pr" >&2
+    return 1
+  fi
+  printf 'checked %d commit(s) of pull request %s: no Co-authored-by trailer\n' "$checked" "$pr"
+}
+
 case "${STRIP_MODE:-}" in
   filter) strip_attribution ;;
   apply)  apply ;;
-  *) printf '::error::STRIP_MODE must be "filter" or "apply"\n' >&2; exit 2 ;;
+  sweep)  sweep ;;
+  commits) commits ;;
+  *) printf '::error::STRIP_MODE must be "filter", "apply", "sweep" or "commits"\n' >&2; exit 2 ;;
 esac
