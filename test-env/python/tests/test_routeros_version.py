@@ -887,6 +887,71 @@ class WatcherWorkflowTests(unittest.TestCase):
             "a fallback creates the issue without the label",
         )
 
+    def test_the_run_opens_no_pull_request_and_does_not_fail_on_that(self) -> None:
+        # Actions may not open pull requests here (the repository setting is
+        # off) and a pull request opened with GITHUB_TOKEN starts no checks,
+        # so `gh pr create` turned every successful candidate into a red run.
+        # The branch is reported with a compare link and a person opens the
+        # pull request, as with release-prepare.yml.
+        text = self.text()
+        self.assertNotIn("gh pr create", text)
+        self.assertNotRegex(text, r"(?m)^\s+pull-requests:\s*write\b")
+        job = self.jobs()["check-test-and-propose"]
+        self.assertRegex(job, r"(?m)^\s+pull-requests:\s*read\b")
+        report = job.split("- name: Report bump branch", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("::notice", report)
+        self.assertIn("/compare/dev...${branch}?expand=1", report)
+        self.assertIn("PUSHED_BRANCH: ${{ steps.commit.outputs.branch }}", report)
+        self.assertIn("PENDING_BRANCH: ${{ steps.existing.outputs.branch }}", report)
+        self.assertNotIn("exit 1", report, "reporting the branch must not fail the run")
+        summary = job.split("- name: Summarise release check", 1)[1]
+        self.assertIn("COMPARE_URL: ${{ steps.report.outputs.compare_url }}", summary)
+
+    def test_a_pushed_branch_without_a_pull_request_is_not_retested(self) -> None:
+        # Nothing opens the pull request, so the pull request lookup alone
+        # would re-test and force-push the branch on every poll until a person
+        # got to it. A pushed branch counts like an existing pull request.
+        text = self.text()
+        self.assertIn(
+            'refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$branch"',
+            text,
+        )
+        # The API call sits outside the if condition, so an API error fails
+        # the step instead of reading as "no branch".
+        self.assertNotIn("if gh api", text)
+        # matching-refs is a prefix match: 7.25 must not be taken for 7.25.1.
+        self.assertIn('grep -Fxq "refs/heads/$branch"', text)
+        self.assertIn('echo "branch=$branch" >> "$GITHUB_OUTPUT"', text)
+        steps = text.split("\n      - name: ")[1:]
+        for step in steps:
+            name = step.split("\n", 1)[0]
+            if "steps.existing.outputs.url == ''" in step:
+                self.assertIn(
+                    "steps.existing.outputs.branch == ''",
+                    step,
+                    f"{name} must skip a version whose branch is already pushed",
+                )
+
+    def test_no_run_block_interpolates_an_expression(self) -> None:
+        # Inputs reach scripts through env, never through ${{ }} in run:.
+        lines = self.WORKFLOW.read_text(encoding="utf-8").splitlines()
+        offenders: list[str] = []
+        i = 0
+        while i < len(lines):
+            match = re.match(r"^(\s*)(?:- )?run:\s*(.*)$", lines[i])
+            i += 1
+            if not match:
+                continue
+            indent = len(match.group(1))
+            body = [match.group(2)]
+            while i < len(lines) and (
+                not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > indent
+            ):
+                body.append(lines[i])
+                i += 1
+            offenders += [ln for ln in body if "${{" in ln]
+        self.assertEqual(offenders, [])
+
 
 if __name__ == "__main__":
     unittest.main()

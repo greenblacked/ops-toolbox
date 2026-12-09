@@ -526,7 +526,7 @@ says which one, in lowercase letters, digits, `.`, `_` and `-`
 | `test/` | Tests only. |
 | `perf/` | Faster, same behaviour. |
 | `refactor/` | Same behaviour, different shape. |
-| `deps/` | A version bump: a pinned tool, an image, a RouterOS release. The RouterOS version workflow opens `deps/routeros-<version>`. |
+| `deps/` | A version bump: a pinned tool, an image, a RouterOS release. The RouterOS version workflow pushes `deps/routeros-<version>` and a person opens the pull request. |
 | `release/` | A release pull request, `release/<MAJOR.MINOR.PATCH>`, pushed by the Release prepare workflow; a person opens the pull request. |
 
 `dependabot/` is the one other prefix: Dependabot names its own branches and
@@ -704,10 +704,13 @@ an issue.
       lands, protect it like `master` (required CI checks, pull requests only),
       and keep `master` as the default branch. Merge `master` back into `dev`
       after every release.
-- [ ] **Workflow pull requests.** Enable *Settings → Actions → General →
+- [ ] **Workflow pull requests.** Leave *Settings → Actions → General →
       Workflow permissions → Allow GitHub Actions to create and approve pull
-      requests*. The scheduled RouterOS version workflow needs this to open
-      its tested `deps/routeros-VERSION` bump PR; it still cannot bypass branch
-      protection or write directly to `master`.
+      requests* off. No workflow needs it: the scheduled RouterOS version
+      workflow pushes its tested `deps/routeros-VERSION` branch and a person
+      opens the pull request from the compare link in the run summary, as with
+      Release prepare, because a pull request opened with the workflow token
+      starts no checks. Neither workflow can bypass branch protection or write
+      directly to `master`.
 - [ ] **Labels.** At minimum `good first issue` and `help wanted` — GitHub
       surfaces both in its own contributor-facing views.
