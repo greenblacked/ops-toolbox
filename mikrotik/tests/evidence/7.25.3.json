@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "version": "7.25.3",
+  "channel": "stable",
+  "platform": "chr-x86_64",
+  "archiveSha256": "aa13e8edd7d6f3d0b3688f920dced84e0f0b6bca2d58c9167870f5c9093692f8",
+  "testedCommit": "ac764d4bac3e6db6937fb90e46d2da0792abca1b",
+  "runId": 48384796989,
+  "runAttempt": 1,
+  "testedAt": "2026-12-09T19:30:44Z",
+  "passed": 75,
+  "subtestsPassed": 10,
+  "xfailed": 9,
+  "warnings": 7,
+  "skipped": 0,
+  "unexpectedFailures": 0
+}
