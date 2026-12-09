@@ -20,7 +20,7 @@ and `-`.
 | `test/` | Tests only. |
 | `perf/` | Faster, same behavior. |
 | `refactor/` | Same behavior, different shape. |
-| `deps/` | A version bump: a pinned tool, image or RouterOS release. |
+| `deps/` | A version bump: a pinned tool, image or RouterOS release. The RouterOS version workflow pushes `deps/routeros-<version>` and a person opens the pull request. |
 | `release/` | A release pull request, `release/<MAJOR.MINOR.PATCH>`. |
 
 There is no `chore/` type, and tool-named prefixes are refused. Check a name
