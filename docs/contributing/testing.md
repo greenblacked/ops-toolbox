@@ -57,8 +57,12 @@ The workflows in `.github/workflows/`:
   text has no "Generated" does not start. The footer is removed from the
   current text only (the edit history keeps the earlier revision); commit
   comments, Discussions and release notes are not covered.
-  `test-env/static/test_strip_attribution.sh` covers the filter and the apply
-  mode (with `gh` mocked) and needs `perl` and `jq`.
+  `strip-attribution-sweep.yml` runs daily, and by hand with
+  `gh workflow run strip-attribution-sweep.yml -f since_days=all`, to remove
+  the footer from what that workflow never saw (pull requests closed before it
+  existed, branches without it, edits made while a run was skipped or failed).
+  `test-env/static/test_strip_attribution.sh` covers the filter, the apply
+  mode and the sweep (with `gh` mocked) and needs `perl` and `jq`.
 - `release-prepare.yml` pushes a `release/<version>` branch for a person to
   open as a pull request. `release.yml` is run by hand afterwards: it tags
   master's HEAD, publishes the release and calls `docs.yml` for production.

@@ -99,6 +99,74 @@ description. The script still reads the live text. Issue descriptions and
 conversation comments are handled by the default branch's copy, so those take
 effect once the workflow is on `master`.
 
+### Sweep
+
+`strip-attribution.yml` only sees what changes while it runs, so a footer can
+get past it: a pull request closed before the workflow existed, a pull request
+whose head branch lacks the workflow (pull request events run the pull
+request's own copy), and any text edited while a run was skipped or failed.
+`strip-attribution-sweep.yml` runs the script with `STRIP_MODE=sweep` to find
+and remove those across the repository.
+
+The sweep reads four listings, a page of 100 at a time (`per_page=100&page=N`,
+never `gh api --paginate`): issues and pull requests together (`state=all`; an
+item with a `pull_request` key is a pull request, the rest are issues), issue
+comments, review comments, and then the reviews of every pull request the first
+listing returned. Each body goes through the same filter as the event-driven
+job, and only a body the filter would change is passed on to the same
+write-back code (`apply`), with its re-read before the write, its refusal to
+blank a comment or a review summary that is only a footer, and its handling of
+a deleted object. A clean body costs no further API call. A listing stops at
+the first page with fewer than 100 items, or after `STRIP_MAX_PAGES` pages
+(default 100, so 10,000 items) with a `::warning::`; nothing is cut off
+silently.
+
+One object that fails (a 403 or 5xx on its write, say) does not stop the
+rest: the sweep counts it, goes on, prints one line per kind
+(`sweep issue_comment  scanned 120, cleaned 2, skipped 0, failed 0`;
+"skipped" is a comment or review summary that is only a footer) and exits 1 if
+anything failed, including a listing that could not be read. The same summary
+goes to the run's job summary. A filter that dies on one body (killed, out of
+memory) fails that object the same way, and nothing is written for it. After 3
+listing reads in a row fail (a rate limit, an outage) the sweep stops asking,
+prints one `::error::` saying so, and still prints the summary and exits 1;
+otherwise a full run would send one more doomed request for every pull request.
+
+Inputs, as environment variables: `GH_REPO` (required, `owner/name`),
+`GH_TOKEN` (`issues: write` and `pull-requests: write`) and `STRIP_SINCE`
+(optional, a UTC time such as `2026-12-01T00:00:00Z`; empty means everything).
+A malformed `GH_REPO`, `STRIP_SINCE` or `STRIP_MAX_PAGES` is refused before any
+API call. `STRIP_SINCE` is sent as `since=` to the issues, issue comments and
+review comments listings, which compare it with the last update time. Reviews
+have no such filter, so a pull request in the window has all its reviews read.
+A review is expected to move its pull request's update time, so a pull request
+with a new review should be in the window; use `since_days=all` if in doubt.
+
+The workflow runs every day at 02:23 UTC over the last 7 days, a window wider
+than the interval so that one failed or skipped day is covered by the next. By
+hand:
+
+```bash
+gh workflow run strip-attribution-sweep.yml -f since_days=all    # everything
+gh workflow run strip-attribution-sweep.yml -f since_days=30     # the last 30 days
+```
+
+`since_days` is a whole number of days (up to four digits), or `all`, or `0`
+for everything; anything else fails the first step. Only one sweep runs at a
+time (a concurrency group, never cancelled), the job has the same permissions
+as the event-driven one and nothing more, and it does not run in forks.
+
+Limits. The edit history keeps the earlier revision with the footer, as for the
+event-driven job; the sweep changes the current text only. A scheduled run, and
+a manual run with no `--ref`, use the default branch's copy of the workflow and
+of the script, so a change to either takes effect once it is on `master`.
+`GITHUB_TOKEN` has an hourly API rate limit per repository (1,000 requests at
+the time of writing; check GitHub's documentation), and a sweep of everything in a large repository spends more than that (two reads and
+a write per cleaned object, one listing request per 100 objects, and one reviews
+request per pull request), so such a run reports the failures and exits 1; run
+it again, or with a smaller window. Commit comments, Discussions and release
+notes are not covered, as before.
+
 ## `stage-stale.sh`
 
 Decides whether a stage deploy is stale, that is, whether the stage address
