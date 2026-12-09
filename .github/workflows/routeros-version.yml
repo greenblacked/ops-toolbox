@@ -1,10 +1,19 @@
 name: RouterOS version check
 
 # Check MikroTik's stable feed every six hours and on demand. A changed release
-# triggers CHR once, then either a tested bump PR or a failure issue. The issue
-# prevents expensive automatic retries until an operator closes it, and a bump
-# PR that was closed without merging is never regenerated. Never modify
+# triggers CHR once, then either a tested bump branch or a failure issue. The
+# issue prevents expensive automatic retries until an operator closes it, and a
+# bump PR that was closed without merging is never regenerated. Never modify
 # dev/master directly; hardware safety review is still required.
+#
+# This workflow opens no pull request, the way release-prepare.yml opens none.
+# A pull request opened with GITHUB_TOKEN starts no checks, and the repository
+# setting "Allow GitHub Actions to create and approve pull requests" is off,
+# so creating the pull request was refused and turned every successful
+# candidate red. A passing candidate is pushed as deps/routeros-<version>; the
+# run succeeds, its summary and a notice carry the compare link, and a person
+# opens the pull request from it so it gets its checks like any other. A branch
+# that already exists is not tested or pushed again; delete it to retest.
 #
 # Scheduled runs and manual bump requests both use dev as their baseline.
 # Manual check-only runs validate the selected ref without proposing a PR.
@@ -13,7 +22,7 @@ on:
   schedule:
     # Lightweight stable-feed check four times daily at offset minutes.
     # CHR boots only when a newer version has no bump PR (open, merged or
-    # closed) and no open failure issue.
+    # closed), no pushed bump branch and no open failure issue.
     # Scheduled workflows run from default branch (master), so changes to
     # this file become active only after merging it into master.
     - cron: '19 1,7,13,19 * * *'
@@ -32,13 +41,13 @@ on:
         required: false
         type: string
       check_only:
-        description: Test the candidate without changing files or opening a PR
+        description: Test the candidate without changing files or pushing a bump branch
         required: true
         default: false
         type: boolean
 
-# Nothing here needs a repository-wide grant: one job commits a branch, opens
-# a pull request and files the failure issue, another dispatches CI, and
+# Nothing here needs a repository-wide grant: one job commits a branch and
+# files the failure issue, another dispatches CI, and
 # holding those scopes at the top level would hand them to any job added to
 # this workflow later with no review able to tell. Least privilege lives on
 # the job instead, so a future job here starts with nothing rather than
@@ -61,8 +70,8 @@ jobs:
     permissions:
       # Commits the version bump to a branch this job creates.
       contents: write
-      # Opens (and updates) the pull request that proposes the bump.
-      pull-requests: write
+      # Looks up whether a bump pull request already exists. It opens none.
+      pull-requests: read
       # Record a failed candidate once, instead of losing its test evidence.
       issues: write
     env:
@@ -99,7 +108,7 @@ jobs:
           fi
           python3 mikrotik/tests/routeros_version.py "${args[@]}" >> "$GITHUB_OUTPUT"
 
-      - name: Check for an existing bump pull request
+      - name: Check for an existing bump pull request or branch
         id: existing
         if: steps.release.outputs.update_available == 'true' && inputs.check_only != true
         shell: bash
@@ -123,6 +132,22 @@ jobs:
             echo "url=$url" >> "$GITHUB_OUTPUT"
             echo "state=$state" >> "$GITHUB_OUTPUT"
             echo "Skipping RouterOS ${TARGET_VERSION}: pull request $url is already $state."
+            exit 0
+          fi
+          # No pull request is opened by this workflow, so a branch that was
+          # pushed and not yet turned into a pull request by a person would
+          # otherwise be re-tested and force-pushed on every poll. matching-refs
+          # is a prefix match (a short version also lists its longer siblings),
+          # hence the exact comparison. The API call is kept out of the if
+          # condition so that an API error fails this step, like the pull
+          # request lookup above, instead of reading as "no branch" and leading
+          # to a retest and a force-push. Delete the branch to have the version
+          # retested.
+          refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$branch" \
+            --jq '.[].ref')"
+          if printf '%s\n' "$refs" | grep -Fxq "refs/heads/$branch"; then
+            echo "branch=$branch" >> "$GITHUB_OUTPUT"
+            echo "Skipping RouterOS ${TARGET_VERSION}: $branch is already pushed and has no pull request; open one from it, or delete the branch to retest."
           fi
 
       - name: Check for existing failed candidate
@@ -130,7 +155,8 @@ jobs:
         if: >-
           steps.release.outputs.update_available == 'true' &&
           inputs.check_only != true &&
-          steps.existing.outputs.url == ''
+          steps.existing.outputs.url == '' &&
+          steps.existing.outputs.branch == ''
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -167,6 +193,7 @@ jobs:
         if: >-
           (steps.release.outputs.update_available == 'true' || inputs.check_only == true) &&
           steps.existing.outputs.url == '' &&
+          steps.existing.outputs.branch == '' &&
           steps.recorded_failure.outputs.url == ''
         run: |
           if [ -e /dev/kvm ]; then
@@ -181,6 +208,7 @@ jobs:
         if: >-
           (steps.release.outputs.update_available == 'true' || inputs.check_only == true) &&
           steps.existing.outputs.url == '' &&
+          steps.existing.outputs.branch == '' &&
           steps.recorded_failure.outputs.url == ''
         shell: bash
         env:
@@ -274,6 +302,7 @@ jobs:
         if: >-
           steps.release.outputs.update_available == 'true' &&
           steps.existing.outputs.url == '' &&
+          steps.existing.outputs.branch == '' &&
           steps.recorded_failure.outputs.url == '' &&
           steps.candidate.outcome == 'success' &&
           inputs.check_only != true
@@ -299,6 +328,7 @@ jobs:
         if: >-
           steps.release.outputs.update_available == 'true' &&
           steps.existing.outputs.url == '' &&
+          steps.existing.outputs.branch == '' &&
           steps.recorded_failure.outputs.url == '' &&
           steps.candidate.outcome == 'success' &&
           inputs.check_only != true
@@ -361,31 +391,30 @@ jobs:
           fi
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
-      - name: Open bump pull request
-        id: pull_request
-        if: steps.commit.outcome == 'success'
+      # No pull request creation here. The repository setting that lets Actions open pull
+      # requests is off, and a pull request opened with GITHUB_TOKEN starts no
+      # pull_request checks even where it is on, so the attempt either failed
+      # the run or produced a pull request nothing had checked. A person opens
+      # it from the pushed branch, as with release-prepare.yml. A pushed branch
+      # is the end of this job's work, so the run is a success.
+      - name: Report bump branch
+        id: report
+        if: steps.commit.outcome == 'success' || steps.existing.outputs.branch != ''
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
           TARGET_VERSION: ${{ steps.release.outputs.latest }}
-          BUMP_BRANCH: ${{ steps.commit.outputs.branch }}
+          PUSHED_BRANCH: ${{ steps.commit.outputs.branch }}
+          PENDING_BRANCH: ${{ steps.existing.outputs.branch }}
         run: |
           set -euo pipefail
-          body="$(cat <<EOF
-          The official RouterOS release feed reports ${TARGET_VERSION}.
-
-          This pull request was created only after the CHR ${TARGET_VERSION} image booted and the full MikroTik Docker integration suite passed.
-
-          Trigger: ${GITHUB_EVENT_NAME}
-          Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
-          EOF
-          )"
-          url="$(gh pr create \
-            --base dev \
-            --head "$BUMP_BRANCH" \
-            --title "deps(mikrotik): test against RouterOS ${TARGET_VERSION}" \
-            --body "$body")"
-          echo "url=$url" >> "$GITHUB_OUTPUT"
+          branch="${PUSHED_BRANCH:-$PENDING_BRANCH}"
+          compare="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/dev...${branch}?expand=1"
+          echo "compare_url=$compare" >> "$GITHUB_OUTPUT"
+          if [ -n "$PUSHED_BRANCH" ]; then
+            echo "::notice title=RouterOS ${TARGET_VERSION} bump branch pushed::Tested ${branch} passed the CHR suite. Open the pull request into dev yourself so its checks run: ${compare}"
+          else
+            echo "::notice title=RouterOS ${TARGET_VERSION} bump awaiting a pull request::${branch} is already pushed and has no pull request. This run did not produce or verify its contents, so review the diff before opening it into dev: ${compare}"
+          fi
 
       - name: Summarise release check
         if: always()
@@ -397,7 +426,9 @@ jobs:
           RESULT_UPDATE_AVAILABLE: ${{ steps.release.outputs.update_available }}
           EXISTING_PR_URL: ${{ steps.existing.outputs.url }}
           EXISTING_PR_STATE: ${{ steps.existing.outputs.state }}
-          CREATED_PR_URL: ${{ steps.pull_request.outputs.url }}
+          COMPARE_URL: ${{ steps.report.outputs.compare_url }}
+          PUSHED_BRANCH: ${{ steps.commit.outputs.branch }}
+          PENDING_BRANCH: ${{ steps.existing.outputs.branch }}
           PREVIOUS_FAILURE_URL: ${{ steps.recorded_failure.outputs.url }}
           CHECK_ONLY_REQUESTED: ${{ inputs.check_only }}
         run: |
@@ -410,8 +441,10 @@ jobs:
             printf '| update available | `%s` |\n' "$RESULT_UPDATE_AVAILABLE"
             if [ -n "$EXISTING_PR_URL" ]; then
               printf '\nExisting pull request (%s), not regenerated: %s\n' "$EXISTING_PR_STATE" "$EXISTING_PR_URL"
-            elif [ -n "$CREATED_PR_URL" ]; then
-              printf '\nCreated pull request: %s\n' "$CREATED_PR_URL"
+            elif [ -n "$PUSHED_BRANCH" ]; then
+              printf '\nPushed `%s` after the candidate passed. No pull request was opened: open it into `dev` as yourself (not with the workflow token, so its checks run):\n\n%s\n' "$PUSHED_BRANCH" "$COMPARE_URL"
+            elif [ -n "$PENDING_BRANCH" ]; then
+              printf '\n`%s` is already pushed and has no pull request, so the candidate was not retested. This run did not produce or verify its contents: review the diff, then open it into `dev`, or delete the branch to retest:\n\n%s\n' "$PENDING_BRANCH" "$COMPARE_URL"
             elif [ -n "$PREVIOUS_FAILURE_URL" ]; then
               printf '\nPreviously failed candidate: %s\n' "$PREVIOUS_FAILURE_URL"
             elif [ "$CHECK_ONLY_REQUESTED" = 'true' ]; then
@@ -419,15 +452,18 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # PRs created by GITHUB_TOKEN do not fire pull_request workflows. Start CI,
-  # security and CHR against the exact bump branch explicitly. Docs and
-  # branch-name PR checks still need verifying before manual merge; none of
-  # these jobs auto-merge or touch physical hardware.
+  # Nothing opens the pull request until a person does, and a run started with
+  # GITHUB_TOKEN never fires pull_request workflows. Start CI, security and CHR
+  # against the exact bump branch explicitly so results exist when the pull
+  # request is opened. They are workflow_dispatch runs and do not satisfy a
+  # required status check: the pull request's own checks still have to run.
+  # Docs and branch-name PR checks still need verifying before manual merge;
+  # none of these jobs auto-merge or touch physical hardware.
   #
   # This is its own job so that the dispatch scope, `actions: write`, is not
   # held by the job that runs routeros_version.py and run-tests.sh from the
-  # dev tree. That job still has `contents: write`, `pull-requests: write` and
-  # `issues: write`, and its checkout keeps credentials for the push step, so
+  # dev tree. That job still has `contents: write`, `pull-requests: read` and
+  # `issues: write`, and its commit step is handed the token for the push, so
   # this does not isolate it; it only removes the ability to dispatch
   # arbitrary workflows from it. This job checks out nothing and only runs
   # `gh`, and the one value it takes from the job above is validated before
@@ -435,8 +471,8 @@ jobs:
   dispatch-validation:
     name: Dispatch validation checks for bump branch
     needs: check-test-and-propose
-    # !cancelled() rather than success(): the branch is pushed before the pull
-    # request is opened, and checks were dispatched even if opening it failed.
+    # !cancelled() rather than success(): the branch is pushed by the commit
+    # step, and checks are dispatched even if a later reporting step failed.
     if: ${{ !cancelled() && needs.check-test-and-propose.outputs.branch != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

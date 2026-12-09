@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Run the repository-wide static convention checks.
 #
-# Needs nothing but bash and git — no Docker, no network, no Python. That is
-# deliberate: these checks should still run on a machine where the Docker
-# suites cannot.
+# Needs bash and git, plus perl and jq for test_strip_attribution.sh (which
+# reports a missing one up front) — no Docker, no network. That is deliberate:
+# these checks should still run on a machine where the Docker suites cannot.
+# python3 with PyYAML is used when present (check_conventions.sh says when it
+# skips the .winget shape checks).
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -53,6 +55,9 @@ printf '\n--- run-tests.sh automation contract ---\n'
 
 printf '\n--- branch names ---\n'
 "$HERE/test_branch_name.sh" || rc=1
+
+printf '\n--- attribution footer filter ---\n'
+"$HERE/test_strip_attribution.sh" || rc=1
 
 printf '\n--- documentation citations ---\n'
 "$HERE/test_doc_citations.sh" || rc=1

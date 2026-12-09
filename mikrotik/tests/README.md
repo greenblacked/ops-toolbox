@@ -1,12 +1,12 @@
-# MikroTik script tests (RouterOS 7.25.1)
+# MikroTik script tests (RouterOS 7.25.2)
 
-[Ops Toolbox](../../README.md) / **MikroTik script tests (RouterOS 7.25.1)**
+[Ops Toolbox](../../README.md) / **MikroTik script tests (RouterOS 7.25.2)**
 
-Integration tests that run **real RouterOS CHR 7.25.1** in QEMU inside Docker and
+Integration tests that run **real RouterOS CHR 7.25.2** in QEMU inside Docker and
 exercise every `*.lua` in the package — `../core/` and `../features/` alike.
 Two services run side by side:
 
-- `chr` — Alpine + QEMU + the official CHR 7.25.1 disk (talks to host on
+- `chr` — Alpine + QEMU + the official CHR 7.25.2 disk (talks to host on
   `127.0.0.1:8728` for ad‑hoc inspection).
 - `tester` — Python + `RouterOS-api` + `pytest`. Talks to `chr` on the Docker
   network and runs the test suite. **No host Python is required.**
@@ -79,7 +79,7 @@ without changing tracked files, override it for one run — and override the
 digest with it:
 
 ```bash
-ROUTEROS_VERSION=7.25.1 \
+ROUTEROS_VERSION=7.25.2 \
 ROUTEROS_SHA256=<digest of that image> ./mikrotik/tests/run.sh
 ```
 
@@ -135,7 +135,7 @@ docker compose down -v
    release (a patch suffix is accepted only when the requested version omits it).
 2. **Source acceptance** — every `.lua` under `mikrotik/` is added as a
    `/system script` and removed. RouterOS rejects malformed source at `add`
-   time, so this catches syntax issues against the live 7.25.1 parser.
+   time, so this catches syntax issues against the live 7.25.2 parser.
 3. **Safe execution** — `wan_failover_notify`, `health_check`, and
    `detect_internet` are loaded under their production names and executed.
    `tg_send` is replaced with a **stub** for the test session that records
@@ -154,7 +154,7 @@ docker compose down -v
    escape: the text is posted URL-encoded, so a bare `%` is a defect that
    otherwise only shows up as a mangled Telegram message.
 
-Some execution paths remain **expected failures** on RouterOS 7.25.1 because
+Some execution paths remain **expected failures** on RouterOS 7.25.2 because
 they reference unquoted globals or locals containing underscores.
 MikroTik's [scripting manual](https://help.mikrotik.com/docs/spaces/ROS/pages/47579229/Scripting)
 requires variable names containing non-alphanumeric characters to be quoted.
@@ -228,7 +228,7 @@ available. Its `check` command does not modify files:
 ```bash
 python3 mikrotik/tests/routeros_version.py check
 python3 mikrotik/tests/routeros_version.py check --channel long-term
-python3 mikrotik/tests/routeros_version.py check --version 7.25.1
+python3 mikrotik/tests/routeros_version.py check --version 7.25.2
 ```
 
 The `RouterOS version check` GitHub Actions workflow checks the official
@@ -236,8 +236,9 @@ stable feed every six hours (01:19, 07:19, 13:19 and 19:19 UTC) and can also
 be started manually. Scheduled workflows run from `master`, but both scheduled
 and manually requested bumps use `dev` as their baseline. Manual check-only
 runs validate the selected ref. Normal bump runs only boot CHR for a newer
-release with no version-bump PR (open, merged or closed) and no recorded
-failure issue; ordinary polls do not start an unnecessary VM. A bump PR that a
+release with no version-bump PR (open, merged or closed), no pushed
+`deps/routeros-VERSION` branch and no recorded failure issue; ordinary polls do
+not start an unnecessary VM. A bump PR that a
 maintainer closed without merging therefore stays declined, and the watcher
 cannot regenerate it, not even from a manual `workflow_dispatch` with `version`
 set, because the existing-PR check skips it. To bring that version back, reopen
@@ -245,6 +246,22 @@ the PR (restore its branch first if it was deleted) and rebase or merge `dev`
 into it, since it is still based on the old `dev`; or let the next release
 supersede it. The next release has a new branch name and is picked up
 normally.
+
+The workflow does not open the pull request. A passing candidate is pushed as
+`deps/routeros-VERSION` and the run ends green: its step summary and a notice
+annotation carry a compare link
+(`https://github.com/<owner>/<repo>/compare/dev...deps/routeros-VERSION?expand=1`),
+and a person opens the pull request from it. This is deliberate: a pull
+request opened with the workflow's `GITHUB_TOKEN` starts no checks, and the
+repository setting *Allow GitHub Actions to create and approve pull requests*
+can stay off, which is how `release-prepare.yml` works too. The dispatch job
+still starts CI, Security and CHR on the branch, but a `workflow_dispatch` run
+does not satisfy a required status check, so the pull request's own checks must
+pass before it is merged. Until a person opens the pull request, later polls
+find the pushed branch and skip the version instead of re-testing and
+re-pushing it every six hours, and each of them repeats the notice with the
+link. To retest a version whose branch has no pull request, delete the branch.
+
 A failing candidate opens a `RouterOS VERSION CHR compatibility failure` issue
 with the workflow link and the test summary, labelled
 `routeros-candidate-failure`. Only an open issue with that label, filed by the

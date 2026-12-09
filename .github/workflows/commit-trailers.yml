@@ -1,0 +1,70 @@
+name: Commit trailers
+
+# Refuses a pull request whose commits carry a Co-authored-by trailer. A commit
+# message is never rewritten, so unlike a description it cannot be cleaned up,
+# only refused. The rule and the paging are in .github/scripts/strip-attribution.sh
+# (STRIP_MODE=commits); .github/scripts/README.md, "Commit check", has the details.
+#
+# A workflow of its own, not a job of strip-attribution.yml, for the same reason
+# as branch-name.yml: the check must report on every head commit. In a workflow
+# that also runs on description edits and on reviews, this job would be skipped
+# at the job level on those events, and GitHub counts a skipped job as passing:
+# a red result on a head would be replaced by a green one on the same head
+# without a commit changing. Here no other event can create a check of this
+# name, the job has no job-level if: (the same-repository and Dependabot
+# conditions are on the steps, so a skipped run still reports success), and a
+# newer push cancels the run for the older head instead of queueing behind it.
+#
+# pull_request, not pull_request_target: no secrets, a read-only token, and no
+# code from the pull request ever runs. The helper script is checked out from
+# the base commit, and the commits are read from the API as data. A fork's pull
+# request and a Dependabot run are not checked: a fork's token is read-only and
+# its commits are not ours to refuse here, and Dependabot writes its own
+# messages. The workflow file itself is the pull request's copy, as for every
+# pull_request workflow.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: commit-trailers-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Commit trailers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read  # check out the helper script
+      pull-requests: read  # read the commit count and the commit list
+    steps:
+      - name: Check out the helper script from the base branch
+        if: github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: true
+
+      - name: Check commit messages
+        if: github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # The pull request that adds the check has a base branch whose helper
+          # does not have it yet, and so does any pull request into a branch the
+          # change has not been promoted to. Skip there, loudly (a warning shows
+          # in the run summary). Once master's helper has the mode, delete this
+          # test so the check fails closed.
+          if ! grep -q '^commits()' .github/scripts/strip-attribution.sh; then
+            echo "::warning::the base branch's helper has no commit check yet; the commit trailers were not checked"
+            exit 0
+          fi
+          STRIP_MODE=commits STRIP_PR="$PR_NUMBER" bash .github/scripts/strip-attribution.sh
