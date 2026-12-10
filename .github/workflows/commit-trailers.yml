@@ -58,13 +58,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          # The pull request that adds the check has a base branch whose helper
-          # does not have it yet, and so does any pull request into a branch the
-          # change has not been promoted to. Skip there, loudly (a warning shows
-          # in the run summary). Once master's helper has the mode, delete this
-          # test so the check fails closed.
-          if ! grep -q '^commits()' .github/scripts/strip-attribution.sh; then
-            echo "::warning::the base branch's helper has no commit check yet; the commit trailers were not checked"
-            exit 0
-          fi
+          # No fallback: if the base branch's helper has no commits mode, the
+          # helper rejects STRIP_MODE=commits with ::error:: and exit 2 (or the
+          # file is missing and bash exits 127), so the step fails closed.
           STRIP_MODE=commits STRIP_PR="$PR_NUMBER" bash .github/scripts/strip-attribution.sh
