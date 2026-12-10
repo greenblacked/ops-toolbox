@@ -227,13 +227,10 @@ base branch (`github.event.pull_request.base.sha`, sparse, no persisted
 credentials), so the script that runs is the one already on the branch the pull
 request targets, and reads the pull request's commits from the API as data. The
 workflow file itself is still the pull request's own copy, as for every
-`pull_request` workflow. When the base branch's helper has no commit check yet
-(the pull request that adds it, or a pull request into `master` before the
-change is promoted there), the step prints a `::warning::` and succeeds, so
-that the skip shows in the run summary; it fails in every other case. This is
-a fail-open window by design and it needs a follow-up: once `master` has the
-mode (after the first `dev` to `master` promotion that carries it), delete the
-`grep` guard in the step so that the check fails closed.
+`pull_request` workflow. The check fails closed: if the base branch's helper
+has no commit check, the helper rejects `STRIP_MODE=commits` with an
+`::error::` and exit status 2 (a missing helper fails the step too), and the
+check is red instead of skipped.
 
 The check reads `repos/<repo>/pulls/<n>` for the commit count first and fails
 when it is above 250, because the commit list endpoint returns at most 250

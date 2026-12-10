@@ -1377,8 +1377,8 @@ for bad in '' 'o' 'o/r/x' '../r' 'o/..' 'o r/x'; do
   sweep_verdict "commits: GH_REPO '$bad' is refused before any gh call" "$p"
 done
 
-# The commit-trailers.yml job: its step skips when the base branch's helper has no
-# commit check yet, and otherwise runs it with the pull request number.
+# The commit-trailers.yml job: its step runs the commit check with the pull
+# request number, and fails closed when the base branch's helper has no such mode.
 mock_reset
 route repos/o/r/pulls/5 '1'
 route "$(u_commits 5)" "$(cj 'aaaaaaa:Fix it')"
@@ -1396,19 +1396,33 @@ p=""
 (( step_rc != 0 )) || p="$p  the step passed with a trailer in a commit"$'\n'
 sweep_verdict "check-commits step: a trailer fails the step" "$p"
 
+# A base helper without the commits mode: its case statement does not know
+# STRIP_MODE=commits, so it rejects it. The step must fail, not skip.
 mock_reset
 base_copy="$(mktemp -d)"
 mkdir -p "$base_copy/.github/scripts"
-printf '%s\n' '# an older helper with no commit check' >"$base_copy/.github/scripts/strip-attribution.sh"
+sed -e '/^  commits) commits ;;$/d' -e 's/^commits()/old_commits()/' "$REPO_ROOT/.github/scripts/strip-attribution.sh" >"$base_copy/.github/scripts/strip-attribution.sh"
 step_rc=0
 ( cd "$base_copy" && env PATH="$MOCK/bin:$PATH" MOCK_DIR="$MOCK" GH_REPO=o/r PR_NUMBER=5 \
     bash -eo pipefail -c "$commit_step" ) >"$MOCK/stdout" 2>"$MOCK/stderr" || step_rc=$?
 p=""
-(( step_rc == 0 )) || p="$p  exit $step_rc, want 0"$'\n'
-grep -q '::warning::the base branch' "$MOCK/stdout" || p="$p  no warning"$'\n'
+(( step_rc != 0 )) || p="$p  the step passed with a base helper that has no commits mode"$'\n'
+grep -q '::error::STRIP_MODE must be' "$MOCK/stderr" || p="$p  no error from the helper"$'\n'
+grep -q '::warning::' "$MOCK/stdout" && p="$p  a warning was printed, the step skipped"$'\n'
 [[ ! -f "$MOCK/calls" ]] || p="$p  gh was called"$'\n'
 rm -rf "$base_copy"
-sweep_verdict "check-commits step: skipped, with a warning, when the base helper has no commit check" "$p"
+sweep_verdict "check-commits step: fails closed when the base helper has no commit check" "$p"
+
+# A base checkout with no helper at all fails the step too.
+mock_reset
+base_copy="$(mktemp -d)"
+step_rc=0
+( cd "$base_copy" && env PATH="$MOCK/bin:$PATH" MOCK_DIR="$MOCK" GH_REPO=o/r PR_NUMBER=5 \
+    bash -eo pipefail -c "$commit_step" ) >"$MOCK/stdout" 2>"$MOCK/stderr" || step_rc=$?
+p=""
+(( step_rc != 0 )) || p="$p  the step passed with no helper"$'\n'
+rm -rf "$base_copy"
+sweep_verdict "check-commits step: fails when the base checkout has no helper" "$p"
 
 # The workflow never checks out or runs the pull request's code: its checkout is
 # of the base commit, it has no pull_request_target trigger, and it holds no
