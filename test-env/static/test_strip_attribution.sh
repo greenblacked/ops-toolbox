@@ -21,9 +21,24 @@
 # character, by length (a closer is at least as long as the opener) and by
 # container (a list marker or ">" before the fence, closer indented to the
 # item's content column), a backtick opener whose info string has a backtick
-# is text, and a fence line inside another fence is content. A body full of
+# is text, and a fence line inside another fence is content. Every line that
+# is a Co-authored-by trailer is removed too, in any letter case, after list,
+# quote, emphasis and non-breaking-space prefixes, at the start, in the middle
+# or at the end of the text, whoever it names, with the blank lines around it
+# repaired (one run left, none at either end, a dangling "---" rule gone, CRLF
+# kept); the words inside a sentence, a trailer in a fence (closed or not) and
+# one indented as code are kept; a comment, review comment or review summary
+# that is only trailers is not blanked, in apply and in sweep, and sweep also
+# reaches a body that has the words and no "Generated"; the job's if:
+# prefilter starts for either word. A "---" directly under a removed line of
+# plain text goes with it, two rules never end up back to back, a rule a
+# removed list or quote line kept off the text above it gets a blank line, a
+# trailer in an HTML block is removed, and a comment that is left with only a
+# non-breaking space is not written back either. A body full of
 # stacked footers, and a 65,000-character last line that only starts like a
-# footer, are handled within a time limit. In apply mode, with gh mocked: one
+# footer, are handled within a time limit, and so are bodies full of trailers
+# and lines of marker characters before the words. In apply mode, with gh
+# mocked: one
 # write when a footer is found, to the right address with the right method for
 # each kind; none when the text changed between the two reads, or when the
 # second read fails; none that would blank a comment or a review summary; no
@@ -308,6 +323,262 @@ expect "text with no footer is unchanged, trailing newline included" \
   $'## Why\n\nBump ws.\n' \
   $'## Why\n\nBump ws.\n'
 
+# --- Co-authored-by lines ---------------------------------------------------
+# Every line that is a Co-authored-by trailer goes, wherever it stands and
+# whoever it names, except in a fence or indented as code. The names here are
+# invented on purpose.
+co='Co-authored-by: Example Person <person@example.com>'
+co2='Co-authored-by: Other Person <other@example.com>'
+expect "a trailer at the end is removed" \
+  $'Summary.\n\n'"$co"$'\n' \
+  $'Summary.\n'
+expect "a trailer at the end with no final newline is removed" \
+  $'Summary.\n\n'"$co" \
+  $'Summary.\n'
+expect "a trailer directly under the text is removed" \
+  $'Summary.\n'"$co"$'\n' \
+  $'Summary.\n'
+expect "a trailer at the start is removed with the blank line after it" \
+  "$co"$'\n\nSummary.\n' \
+  $'Summary.\n'
+expect "a trailer in the middle between blank lines leaves one blank line" \
+  $'First.\n\n'"$co"$'\n\nSecond.\n' \
+  $'First.\n\nSecond.\n'
+expect "a trailer in the middle with no blank lines around it leaves none" \
+  $'First.\n'"$co"$'\nSecond.\n' \
+  $'First.\nSecond.\n'
+expect "a trailer with a blank line only above it keeps that blank line" \
+  $'First.\n\n'"$co"$'\nSecond.\n' \
+  $'First.\n\nSecond.\n'
+expect "a trailer with a blank line only below it keeps that blank line" \
+  $'First.\n'"$co"$'\n\nSecond.\n' \
+  $'First.\n\nSecond.\n'
+expect "two trailers in a row are both removed" \
+  $'Summary.\n\n'"$co"$'\n'"$co2"$'\n' \
+  $'Summary.\n'
+expect "two trailers with a blank line between them leave one blank line" \
+  $'First.\n\n'"$co"$'\n\n'"$co2"$'\n\nSecond.\n' \
+  $'First.\n\nSecond.\n'
+expect "trailers at the start, in the middle and at the end are all removed" \
+  "$co"$'\n\nFirst.\n\n'"$co2"$'\n\nSecond.\n\n'"$co"$'\n' \
+  $'First.\n\nSecond.\n'
+expect "a text that is only a trailer becomes empty" \
+  "$co" \
+  ''
+expect "a text that is only trailers and blank lines becomes empty" \
+  $'\n'"$co"$'\n\n'"$co2"$'\n\n' \
+  ''
+expect "a trailer is removed whoever it names" \
+  $'Fix.\n\nCo-authored-by: Someone Else <someone@example.org>\n' \
+  $'Fix.\n'
+expect "a lower-case trailer is removed" \
+  $'Fix.\n\nco-authored-by: a <a@example.com>\n' \
+  $'Fix.\n'
+expect "an upper-case trailer is removed" \
+  $'Fix.\n\nCO-AUTHORED-BY: a <a@example.com>\n' \
+  $'Fix.\n'
+expect "a mixed-case trailer is removed" \
+  $'Fix.\n\nCo-Authored-By: a <a@example.com>\n' \
+  $'Fix.\n'
+expect "a trailer with a space before the colon is removed" \
+  $'Fix.\n\nCo-authored-by : a <a@example.com>\n' \
+  $'Fix.\n'
+expect "a trailer with no space after the colon is removed" \
+  $'Fix.\n\nco-authored-by:a\n' \
+  $'Fix.\n'
+expect "a trailer with an empty value is removed" \
+  $'Fix.\n\nCo-authored-by:\n' \
+  $'Fix.\n'
+expect "a trailer after a '-' bullet is removed" \
+  $'Fix.\n\n- '"$co"$'\n' \
+  $'Fix.\n'
+expect "a trailer after a '*' bullet is removed" \
+  $'Fix.\n\n* '"$co"$'\n' \
+  $'Fix.\n'
+expect "a trailer after a '+' bullet is removed" \
+  $'Fix.\n\n+ '"$co"$'\n' \
+  $'Fix.\n'
+expect "a trailer after a '1.' marker is removed" \
+  $'Fix.\n\n1. '"$co"$'\n' \
+  $'Fix.\n'
+expect "a trailer after a '12)' marker is removed" \
+  $'Fix.\n\n12) '"$co"$'\n' \
+  $'Fix.\n'
+expect "a trailer in the middle of a list leaves the other items" \
+  $'- one\n- '"$co"$'\n- two\n' \
+  $'- one\n- two\n'
+expect "a trailer in a quote is removed" \
+  $'> '"$co"$'\n' \
+  ''
+expect "a trailer in a nested quote is removed" \
+  $'Fix.\n\n> > '"$co"$'\n' \
+  $'Fix.\n'
+expect "a trailer between two quoted lines leaves them" \
+  $'> one\n> '"$co"$'\n> two\n' \
+  $'> one\n> two\n'
+expect "a bold trailer (colon inside the emphasis) is removed" \
+  $'Fix.\n\n**Co-authored-by:** a\n' \
+  $'Fix.\n'
+expect "a bold trailer (colon outside the emphasis) is removed" \
+  $'Fix.\n\n**Co-authored-by**: a\n' \
+  $'Fix.\n'
+expect "an italic trailer is removed" \
+  $'Fix.\n\n_Co-authored-by_: a\n' \
+  $'Fix.\n'
+expect "a trailer in code ticks is removed" \
+  $'Fix.\n\n`Co-authored-by`: a\n' \
+  $'Fix.\n'
+expect "a bulleted bold trailer is removed" \
+  $'Fix.\n\n- **Co-authored-by**: a\n' \
+  $'Fix.\n'
+expect "a trailer led by a non-breaking space is removed" \
+  $'Fix.\n\n\xC2\xA0'"$co"$'\n' \
+  $'Fix.\n'
+expect "a trailer indented by up to 3 spaces is removed" \
+  $'Fix.\n\n   '"$co"$'\n' \
+  $'Fix.\n'
+expect "a trailer with CRLF line endings, in the middle, keeps CRLF on the rest" \
+  $'First.\r\n\r\n'"$co"$'\r\n\r\nSecond.\r\n' \
+  $'First.\r\n\r\nSecond.\r\n'
+expect "a trailer with CRLF line endings, at the end, keeps CRLF on the rest" \
+  $'First.\r\n\r\n'"$co"$'\r\n' \
+  $'First.\r\n'
+expect "a trailer and a footer together, both removed" \
+  $'Body.\n\n'"$co"$'\n\n---\n'"$footer"$'\n' \
+  $'Body.\n'
+expect "a trailer after the footer, both removed" \
+  $'Body.\n\n---\n'"$footer"$'\n'"$co"$'\n' \
+  $'Body.\n'
+expect "a trailer between the rule and the footer, all removed" \
+  $'Body.\n\n---\n'"$co"$'\n'"$footer"$'\n' \
+  $'Body.\n'
+expect "a rule left dangling at the end by a removed trailer goes too" \
+  $'Body.\n\n---\n'"$co"$'\n' \
+  $'Body.\n'
+expect "a rule and a blank line above a removed trailer at the end go too" \
+  $'Body.\n\n---\n\n'"$co"$'\n' \
+  $'Body.\n'
+expect "a rule above a removed trailer that still has text after it is kept" \
+  $'Body.\n\n---\n'"$co"$'\n\nMore.\n' \
+  $'Body.\n\n---\n\nMore.\n'
+expect "a rule that underlines a line of text is kept when a trailer follows it" \
+  $'Title\n---\n'"$co"$'\n' \
+  $'Title\n---\n'
+expect "a rule that was already the last line is not removed when no trailer is" \
+  $'Body.\n\n---\n' \
+  $'Body.\n\n---\n'
+# Rules next to a removed line.
+expect "a rule directly under a removed trailer at the end goes with it" \
+  $'Body.\n\n'"$co"$'\n---\n' \
+  $'Body.\n'
+expect "a rule directly under a removed trailer in the middle goes with it" \
+  $'Body.\n\n'"$co"$'\n---\n\nMore.\n' \
+  $'Body.\n\nMore.\n'
+expect "a rule directly under a trailer that follows text does not become a heading" \
+  $'Text\n'"$co"$'\n---\n' \
+  $'Text\n'
+expect "a rule under a removed trailer, with CRLF line endings, goes with it" \
+  $'Body.\r\n\r\n'"$co"$'\r\n---\r\n' \
+  $'Body.\r\n'
+expect "a rule under two removed trailers goes with them" \
+  $'Body.\n\n'"$co"$'\n'"$co2"$'\n---\n' \
+  $'Body.\n'
+expect "a rule under a removed bullet trailer is a rule of its own and stays when text follows" \
+  $'Body.\n\n- '"$co"$'\n---\nMore.\n' \
+  $'Body.\n\n---\nMore.\n'
+expect "a rule that would follow another rule once the trailer is gone goes too" \
+  $'A.\n\n---\n\n'"$co"$'\n\n---\n\nB.\n' \
+  $'A.\n\n---\n\nB.\n'
+expect "two rules around a trailer with no blank lines are reduced to one" \
+  $'A.\n\n---\n'"$co"$'\n\n---\n\nB.\n' \
+  $'A.\n\n---\n\nB.\n'
+expect "a rule that underlines a heading is kept when a trailer and a second rule follow" \
+  $'Title\n---\n\n'"$co"$'\n\n---\n\nB.\n' \
+  $'Title\n---\n\n---\n\nB.\n'
+expect "a rule kept apart from the text above by a removed bullet trailer gets a blank line" \
+  $'Text\n- '"$co"$'\n---\n' \
+  $'Text\n\n---\n'
+expect "a rule kept apart from the text above by a removed quote trailer gets a blank line" \
+  $'Text\n> '"$co"$'\n---\n\nMore.\n' \
+  $'Text\n\n---\n\nMore.\n'
+expect "the blank line before such a rule keeps CRLF" \
+  $'Text\r\n- '"$co"$'\r\n---\r\n' \
+  $'Text\r\n\r\n---\r\n'
+expect "a rule with a blank line above it needs no extra blank line" \
+  $'Text\n\n- '"$co"$'\n---\n' \
+  $'Text\n\n---\n'
+expect "a trailer in an HTML comment is removed, as the page is not tracked for HTML" \
+  $'<!--\n'"$co"$'\n-->\nbody\n' \
+  $'<!--\n-->\nbody\n'
+expect "a trailer in a details block is removed, as the page is not tracked for HTML" \
+  $'<details>\n'"$co"$'\n</details>\n' \
+  $'<details>\n</details>\n'
+expect "a trailer before a fence that stays open keeps the open fence and its footer line" \
+  $'First.\n\n'"$co"$'\n\n```\nx\n'"$footer" \
+  $'First.\n\n```\nx\n'"$footer"
+expect "a trailer outside a fence is removed, the one inside stays" \
+  "$co"$'\n\n```\n'"$co"$'\n```\n\n'"$co2"$'\n' \
+  $'```\n'"$co"$'\n```\n'
+expect "text with no trailer is unchanged by the trailer pass" \
+  $'First.\n\n\n\nSecond.\n\n' \
+  $'First.\n\n\n\nSecond.\n\n'
+expect "blank lines away from a removed trailer are left as they were" \
+  $'A.\n\n\n\nB.\n\n'"$co"$'\n\nC.\n' \
+  $'A.\n\n\n\nB.\n\nC.\n'
+
+# --- Co-authored-by lines kept ------------------------------------------------
+expect "the words in a sentence are kept" \
+  $'The Co-authored-by trailer is refused.\n' \
+  $'The Co-authored-by trailer is refused.\n'
+expect "the words and a colon in a sentence are kept" \
+  $'Refuse co-authored-by: trailers in commits.\n' \
+  $'Refuse co-authored-by: trailers in commits.\n'
+expect "a line that only starts with the words, with no colon, is kept" \
+  $'Co-authored-by trailers are refused here.\n' \
+  $'Co-authored-by trailers are refused here.\n'
+expect "a longer word that starts like the trailer is kept" \
+  $'Co-authored-by-line: a\n' \
+  $'Co-authored-by-line: a\n'
+expect "a trailer in a table cell is kept" \
+  $'| a |\n| --- |\n| '"$co"$' |\n' \
+  $'| a |\n| --- |\n| '"$co"$' |\n'
+expect "a trailer in a closed fence is kept" \
+  $'Text.\n\n```\n'"$co"$'\n```\n' \
+  $'Text.\n\n```\n'"$co"$'\n```\n'
+expect "a trailer in a fence that is never closed is kept" \
+  $'Text.\n\n```\n'"$co"$'\n' \
+  $'Text.\n\n```\n'"$co"$'\n'
+expect "a trailer in a tilde fence is kept" \
+  $'Text.\n\n~~~\n'"$co"$'\n~~~\n' \
+  $'Text.\n\n~~~\n'"$co"$'\n~~~\n'
+expect "a trailer in a longer fence, with a shorter run inside, is kept" \
+  $'````\n```\n'"$co"$'\n````\n' \
+  $'````\n```\n'"$co"$'\n````\n'
+expect "a trailer in a fence in a quote is kept" \
+  $'> ```\n> '"$co"$'\n> ```\n' \
+  $'> ```\n> '"$co"$'\n> ```\n'
+expect "a trailer in a fence in a list item is kept" \
+  $'- ```\n  '"$co"$'\n  ```\n' \
+  $'- ```\n  '"$co"$'\n  ```\n'
+expect "a fence opener line with the words in its info string is kept, and so is its content" \
+  $'```co-authored-by: x\nrun\n```\n' \
+  $'```co-authored-by: x\nrun\n```\n'
+expect "a trailer after a closed fence is removed again" \
+  $'```\nx\n```\n'"$co"$'\n' \
+  $'```\nx\n```\n'
+expect "a trailer indented by 4 spaces (indented code) is kept" \
+  $'Text.\n\n    '"$co"$'\n' \
+  $'Text.\n\n    '"$co"$'\n'
+expect "a trailer indented by a tab (indented code) is kept" \
+  $'Text.\n\n\t'"$co"$'\n' \
+  $'Text.\n\n\t'"$co"$'\n'
+expect "a trailer indented by 4 spaces in a quote (indented code) is kept" \
+  $'> text\n>\n>     '"$co"$'\n' \
+  $'> text\n>\n>     '"$co"$'\n'
+expect "an indented trailer stays while a plain one beside it goes" \
+  $'Text.\n\n    '"$co"$'\n\n'"$co2"$'\n' \
+  $'Text.\n\n    '"$co"$'\n'
+
 # --- cost ------------------------------------------------------------------
 # Two bodies the size of a GitHub description (the limit is 65,536
 # characters). One holds 1000 stacked footers, 61,005 characters. The
@@ -361,6 +632,29 @@ timed "a 65,000-character last line of 'a(' after a footer start is kept within 
 deep="$(rep '- ' 16000)"$'```\n'"$(rep $'`\n' 16000)"$'\n'"$footer"
 timed "a fence opened in 16,000 nested items, then 16,000 short lines, is kept within the time limit" \
   "$deep" "$deep"
+# Trailer lines. 3,000 trailers, each followed by a blank line, are the most a
+# description can hold and still leave blank runs to repair at every one. A
+# line of 65,000 "*", "*_" or "1" before the words must cost one pass over the
+# line, not one per way to split it between the marker runs.
+costco='Co-authored-by: A'
+timed "3,000 trailers with blank lines between them are removed within the time limit" \
+  "Body."$'\n\n'"$(rep "$costco"$'\n\n' 3000)" $'Body.\n'
+timed "a 65,000-character line of '*' before no trailer is kept within the time limit" \
+  "Body.
+$(rep '*' 65000)" "Body.
+$(rep '*' 65000)"
+timed "a 65,000-character line of '*_' ending in the words and no colon is kept within the time limit" \
+  "Body.
+$(rep '*_' 32500)co-authored-by" "Body.
+$(rep '*_' 32500)co-authored-by"
+timed "a 65,000-character line of digits before the words is kept within the time limit" \
+  "Body.
+$(rep '1' 65000)co-authored-by: a" "Body.
+$(rep '1' 65000)co-authored-by: a"
+timed "a 65,000-character line of '> ' ending in a trailer is removed within the time limit" \
+  "Body.
+$(rep '> ' 32500)$costco" "Body.
+"
 
 # --- contract --------------------------------------------------------------
 if STRIP_MODE=bogus bash "$SCRIPT" </dev/null >/dev/null 2>&1; then
@@ -512,6 +806,42 @@ apply_case "apply: a footer-only pull request description may become empty" \
 read_warn='warning: a line on stderr of a good read' apply_case \
   "apply: a stderr line of a good read does not reach the written body" \
   issue_comment 1 'Body.' "$withfooter"
+
+withco=$'Body.\n\n'"$co"$'\n'
+for kind in pull issue issue_comment review_comment review; do
+  apply_case "apply: a Co-authored-by line is removed from a $kind with one PATCH" \
+    "$kind" 1 'Body.' "$withco"
+done
+apply_case "apply: a comment with a footer and a trailer is cleaned with one PATCH" \
+  issue_comment 1 'Body.' $'Body.\n\n'"$co"$'\n\n---\n'"$footer"$'\n'
+apply_case "apply: a comment that only mentions the words in a sentence gets no PATCH" \
+  issue_comment 0 '' $'The Co-authored-by trailer is refused.\n'
+apply_case "apply: a trailer in a code fence gets no PATCH" \
+  issue_comment 0 '' $'```\n'"$co"$'\n```\n'
+apply_case "apply: a body edited between the two reads is not overwritten (trailer)" \
+  pull 0 '' "$withco" $'Body edited by a person.\n\n'"$co"$'\n'
+apply_case "apply: a trailer-only issue comment is not blanked" \
+  issue_comment 0 '' "$co"
+apply_case "apply: a trailer-only review comment is not blanked" \
+  review_comment 0 '' "$co"
+apply_case "apply: a trailer-only review summary is not blanked" \
+  review 0 '' "$co"
+apply_case "apply: a comment of only trailers and blank lines is not blanked" \
+  issue_comment 0 '' $'\n'"$co"$'\n\n'"$co2"$'\n'
+apply_case "apply: a comment of a trailer and a footer is not blanked" \
+  issue_comment 0 '' "$co"$'\n\n---\n'"$footer"$'\n'
+apply_case "apply: a comment left with only a non-breaking space is not written back" \
+  issue_comment 0 '' $'\xC2\xA0\n'"$co"$'\n'
+apply_case "apply: a review summary left with only blanks and a non-breaking space is not written back" \
+  review 0 '' $' \xC2\xA0\t\n'"$co"$'\n\xC2\xA0\n'
+apply_case "apply: a comment with text and a non-breaking space line is still cleaned" \
+  issue_comment 1 $'Body.\n\xC2\xA0' $'Body.\n\xC2\xA0\n'"$co"$'\n'
+apply_case "apply: a description left with only a non-breaking space may be written" \
+  issue 1 $'\xC2\xA0' $'\xC2\xA0\n'"$co"$'\n'
+apply_case "apply: a trailer-only issue description may become empty" \
+  issue 1 '' "$co"
+apply_case "apply: a trailer-only pull request description may become empty" \
+  pull 1 '' "$co"
 
 # apply_fail NAME READ_ERR WRITE_ERR WANT WANT_WRITES GONE WANT_STDERR
 # Run the script with a gh read or write failing with a spec ("CODE|message" or
@@ -784,6 +1114,90 @@ p=""
 has_out 'sweep issue_comment  scanned 1, cleaned 0, skipped 1, failed 0' || p="$p  issue_comment was not skipped"$'\n'
 has_out 'sweep review         scanned 1, cleaned 0, skipped 1, failed 0' || p="$p  review was not skipped"$'\n'
 sweep_verdict "sweep: a footer-only comment is not blanked, a footer-only description may be" "$p"
+
+# A Co-authored-by line is cleaned in each of the five kinds, with no word
+# "Generated" in the body, whatever its letter case.
+mock_reset
+sweep_empty
+withco_up=$'Body.\n\nCO-AUTHORED-BY: A <a@example.com>\n'
+route "$(u_issues)" "$(jb "$withco" '[{number:5,body:BODY,pull_request:{url:"x"}},{number:6,body:BODY}]')"
+route "$(u_icomments)" "$(jb "$withco_up" '[{id:11,body:BODY}]')"
+route "$(u_rcomments)" "$(jb "$withco" '[{id:12,body:BODY}]')"
+route "$(u_reviews 5)" "$(jb "$withco_up" '[{id:13,body:BODY}]')"
+route repos/o/r/pulls/5 "$withco"
+route repos/o/r/issues/6 "$withco"
+route repos/o/r/issues/comments/11 "$withco_up"
+route repos/o/r/pulls/comments/12 "$withco"
+route repos/o/r/pulls/5/reviews/13 "$withco_up"
+sweep_run
+p=""
+(( sweep_rc == 0 )) || p="$p  exit $sweep_rc, want 0"$'\n'
+[[ "$(calls_n ' -X ')" == 5 ]] || p="$p  $(calls_n ' -X ') writes, want 5"$'\n'
+[[ -f "$MOCK/patches" && "$(grep -c -x -F '{"body":"Body."}' "$MOCK/patches")" == 5 ]] \
+  || p="$p  not all five bodies are the cleaned text"$'\n'
+for line in \
+    'sweep pull           scanned 1, cleaned 1, skipped 0, failed 0' \
+    'sweep issue          scanned 1, cleaned 1, skipped 0, failed 0' \
+    'sweep issue_comment  scanned 1, cleaned 1, skipped 0, failed 0' \
+    'sweep review_comment scanned 1, cleaned 1, skipped 0, failed 0' \
+    'sweep review         scanned 1, cleaned 1, skipped 0, failed 0'; do
+  has_out "$line" || p="$p  no summary line: $line"$'\n'
+done
+sweep_verdict "sweep: a Co-authored-by line is cleaned in each of the five kinds, in any letter case" "$p"
+
+# The words in a sentence, a trailer in a fence and a body with neither word
+# cost no write and no read of the object.
+mock_reset
+sweep_empty
+sent=$'The Co-authored-by trailer is refused.\n'
+fenced=$'```\n'"$co"$'\n```\n'
+route "$(u_issues)" "$(jb "$sent" '[{number:5,body:BODY,pull_request:{url:"x"}},{number:6,body:null}]')"
+route "$(u_icomments)" "$(jb "$fenced" '[{id:11,body:BODY},{id:12,body:"plain"}]')"
+route "$(u_rcomments)" "$(jb "$sent" '[{id:13,body:BODY}]')"
+route "$(u_reviews 5)" "$(jb "$fenced" '[{id:14,body:BODY}]')"
+sweep_run
+p=""
+(( sweep_rc == 0 )) || p="$p  exit $sweep_rc, want 0"$'\n'
+[[ "$(calls_n ' -X ')" == 0 ]] || p="$p  a write was sent"$'\n'
+[[ "$(calls_n '--jq')" == 0 ]] || p="$p  an object was read although the filter left its body alone"$'\n'
+has_out 'sweep issue_comment  scanned 2, cleaned 0, skipped 0, failed 0' || p="$p  summary for issue_comment is wrong"$'\n'
+sweep_verdict "sweep: a sentence, a fenced trailer and a body with neither word cost no write and no read" "$p"
+
+# A trailer-only comment, review comment or review summary is not blanked; a
+# description may be.
+mock_reset
+sweep_empty
+route "$(u_issues)" "$(jb "$co" '[{number:5,body:BODY,pull_request:{url:"x"}},{number:6,body:BODY}]')"
+route "$(u_icomments)" "$(jb "$co" '[{id:11,body:BODY}]')"
+route "$(u_rcomments)" "$(jb "$co" '[{id:12,body:BODY}]')"
+route "$(u_reviews 5)" "$(jb "$co" '[{id:13,body:BODY}]')"
+route repos/o/r/pulls/5 "$co"
+route repos/o/r/issues/6 "$co"
+sweep_run
+p=""
+(( sweep_rc == 0 )) || p="$p  exit $sweep_rc, want 0"$'\n'
+[[ "$(calls_n ' -X ')" == 2 ]] || p="$p  $(calls_n ' -X ') writes, want 2 (the two descriptions)"$'\n'
+[[ -f "$MOCK/patches" && "$(grep -c -x -F '{"body":""}' "$MOCK/patches")" == 2 ]] || p="$p  the descriptions were not written empty"$'\n'
+[[ "$(calls_n 'comments/')" == 0 && "$(calls_n 'reviews/')" == 0 ]] || p="$p  a trailer-only comment or review was read for writing"$'\n'
+has_out 'sweep issue_comment  scanned 1, cleaned 0, skipped 1, failed 0' || p="$p  issue_comment was not skipped"$'\n'
+has_out 'sweep review_comment scanned 1, cleaned 0, skipped 1, failed 0' || p="$p  review_comment was not skipped"$'\n'
+has_out 'sweep review         scanned 1, cleaned 0, skipped 1, failed 0' || p="$p  review was not skipped"$'\n'
+sweep_verdict "sweep: a trailer-only comment is not blanked, a trailer-only description may be" "$p"
+
+# A comment left with only a non-breaking space is skipped like an empty one.
+mock_reset
+sweep_empty
+nbco=$'\xC2\xA0\n'"$co"$'\n'
+route "$(u_icomments)" "$(jb "$nbco" '[{id:11,body:BODY}]')"
+route "$(u_reviews 5)" "$(jb "$nbco" '[{id:13,body:BODY}]')"
+route "$(u_issues)" "$(jb "x" '[{number:5,body:BODY,pull_request:{url:"x"}}]')"
+sweep_run
+p=""
+(( sweep_rc == 0 )) || p="$p  exit $sweep_rc, want 0"$'\n'
+[[ "$(calls_n ' -X ')" == 0 ]] || p="$p  a write was sent"$'\n'
+has_out 'sweep issue_comment  scanned 1, cleaned 0, skipped 1, failed 0' || p="$p  issue_comment was not skipped"$'\n'
+has_out 'sweep review         scanned 1, cleaned 0, skipped 1, failed 0' || p="$p  review was not skipped"$'\n'
+sweep_verdict "sweep: a comment left with only a non-breaking space is skipped, not written" "$p"
 
 # Paging: a full page of 100 is followed by the next page; a short page stops.
 mock_reset
@@ -1465,6 +1879,23 @@ grep -q "github.event_name == 'pull_request' && 'pull'" <<<"$sa" || p="$p  a pul
 grep -q "github.event_name == 'issues' && 'issue'" <<<"$sa" || p="$p  an issues event is not keyed as issue"$'\n'
 grep -q 'cancel-in-progress: false' <<<"$sa" || p="$p  runs are cancelled"$'\n'
 sweep_verdict "strip-attribution.yml: concurrency group is keyed by object" "$p"
+
+# strip-attribution.yml: the job's if: starts the job for a text that holds
+# "Generated" or "o-authored-by" (contains() ignores case, so Co-Authored-By and
+# co-authored-by are covered), each time over the same event-specific text, and
+# for no other text. The expression is compared with its blanks removed.
+sel="(github.event_name=='pull_request'&&github.event.pull_request.body)"
+sel="$sel||(github.event_name=='pull_request_review'&&github.event.review.body)"
+sel="$sel||((github.event_name=='issue_comment'||github.event_name=='pull_request_review_comment')&&github.event.comment.body)"
+sel="$sel||(github.event_name=='issues'&&github.event.issue.body)||''"
+cond="$(awk '/^    if: >-$/ { on = 1; next } on && /^    [a-z-]+:/ { exit } on' <<<"$sa" | tr -d ' \n')"
+p=""
+[[ -n "$cond" ]] || p="$p  the job's if: could not be read"$'\n'
+[[ "$cond" == *"&&(contains($sel,'Generated')||contains($sel,'o-authored-by')))" ]] \
+  || p="$p  the prefilter is not contains(text,'Generated') || contains(text,'o-authored-by') over the event's own text"$'\n'
+[[ "$(grep -o -F 'contains(' <<<"$cond" | grep -c .)" == 2 ]] || p="$p  the if: does not hold exactly two contains() calls"$'\n'
+[[ "$cond" == "github.event_name=='workflow_dispatch'||"* ]] || p="$p  a manual run is no longer let through first"$'\n'
+sweep_verdict "strip-attribution.yml: the if: prefilter starts the job for Generated or o-authored-by" "$p"
 
 printf '%d checks, %d failed\n' "$checks" "$failures"
 (( failures == 0 ))
