@@ -86,7 +86,7 @@ concurrency:
 env:
   SHELLCHECK_VERSION: '0.10.0'
   ACTIONLINT_VERSION: '1.7.12'
-  HADOLINT_VERSION: '2.15.1'
+  HADOLINT_VERSION: '2.16.1'
   KUBECONFORM_VERSION: '0.8.0'
   YAMLLINT_VERSION: '1.38.0'
   RUFF_VERSION: '0.15.8'
@@ -518,10 +518,8 @@ jobs:
             --retry-connrefused --connect-timeout 10 \
             "$base/v${HADOLINT_VERSION}/hadolint-linux-x86_64" \
             -o "$RUNNER_TEMP/hadolint"
-          # Hadolint ships no checksums file of its own, so the recorded digest
-          # is a first observation rather than an upstream publication — read it
-          # as "these are the bytes this repository has been running", which is
-          # what catches a silently replaced asset. It is still the download
+          # The recorded digest is the one upstream publishes for this release,
+          # in releases/download/v<version>/checksums.sha256. It is the download
           # itself being checked: this release is a bare binary, not an archive.
           want="$(awk -F= '$1 == "HADOLINT_SHA256_LINUX_AMD64" { print $2 }' \
             .github/ci-tool-checksums.env)"
