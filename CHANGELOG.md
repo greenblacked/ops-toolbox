@@ -50,11 +50,9 @@ existed were moved under the v0.1.0 heading by that release.
   stays at 0.15.8: 0.17.7 flags a nested `if` in `git/git_signing_doctor.py`,
   and has no security fix to justify changing that file now. actionlint 1.7.12
   and kubeconform 0.8.0 are the latest releases and their recorded digests
-  match the upstream checksum files. RouterOS stays at 7.25.2; 7.25.3 lands
-  through its own `deps/routeros-7.25.3` branch, which has to be rebased onto
-  `dev` first, and the newest stable release and its notes could not be read
-  from here, so that file's review date records a check of the pin, its
-  evidence and that branch, not of vendor release notes.
+  match the upstream checksum files. The RouterOS pin was reviewed
+  against its evidence and the pending 7.25.3 bump, not vendor release notes,
+  which could not be read from here; the bump itself is the next entry.
 
 - RouterOS CHR compatibility moves from 7.25.2 to 7.25.3 after the full
   Docker integration suite passed on the new image.
