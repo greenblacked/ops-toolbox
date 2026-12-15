@@ -22,6 +22,63 @@ existed were moved under the v0.1.0 heading by that release.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-15
+
+### Changed
+
+- The quarterly pin review moved the pins whose new release asset could be
+  checked against a checksum published by the project itself. In
+  `k8s-toolbox/versions.env`, yq goes from v4.53.3 to v4.55.1 (with updated
+  x/net and x/text), kubectl from v1.36.3 to v1.36.8 (patch release carrying
+  updated x/net, x/text and x/crypto) and kustomize from v5.8.1 to v5.8.3. The
+  security fixes in the yq and kustomize bumps are listed under Security.
+  kubectl digests were compared with the `.sha256` files on dl.k8s.io, yq with
+  the SHA-256 column of the release `checksums` file and kustomize with the
+  release `checksums.txt`, each after hashing the downloaded binary for amd64
+  and arm64. Hadolint in `.github/ci-tool-checksums.env` goes from 2.15.1 to
+  2.16.1 with the Linux and both macOS digests copied from the release
+  `checksums.sha256`, which also corrects a comment in `ci.yml` that said
+  Hadolint publishes no checksums. The README copy of the pinned versions
+  follows. All three pin files are stamped `last-reviewed: 2026-12-15`.
+
+- Pins that were reviewed and deliberately kept. Helm stays at v4.2.3 and
+  gcloud at 579.0.0, because get.helm.sh and the Cloud SDK downloads could not
+  be reached to check a new digest, so v4.3.3 (which carries a Go
+  vulnerability fix in OpenTelemetry) remains a follow-up. ShellCheck stays at
+  0.10.0: 0.12.0 adds SC2337, which makes actionlint fail on six findings in
+  four existing workflow scripts, so it needs those scripts fixed first. Ruff
+  stays at 0.15.8: 0.17.7 flags a nested `if` in `git/git_signing_doctor.py`,
+  and has no security fix to justify changing that file now. actionlint 1.7.12
+  and kubeconform 0.8.0 are the latest releases and their recorded digests
+  match the upstream checksum files. The RouterOS pin was reviewed
+  against its evidence and the pending 7.25.3 bump, not vendor release notes,
+  which could not be read from here; the bump itself is the next entry.
+
+- RouterOS CHR compatibility moves from 7.25.2 to 7.25.3 after the full
+  Docker integration suite passed on the new image.
+
+- `.github/scripts/strip-attribution.sh` now also removes every
+  `Co-authored-by` line from pull request and issue descriptions, review
+  summaries and comments, as the commit check already refuses them in commit
+  messages. The line is matched in any letter case after list, quote and
+  emphasis markers, wherever it stands in the text and whoever it names. The
+  same words in a sentence, and a trailer in a code fence or indented as code,
+  are kept; the blank lines and a `---` rule next to a removed line are
+  tidied, and a comment that is only a trailer (or a trailer and blank or
+  non-breaking-space lines) is left alone because GitHub rejects a blank one.
+  `strip-attribution.yml` and the daily sweep now also look at a text that has
+  "co-authored-by" and no "Generated".
+
+### Security
+
+- `k8s-toolbox/versions.env` moves yq from v4.53.3 to v4.55.1, which includes
+  the fix for the command-injection advisory GHSA-h2cv-65fq-jgrp (v4.54.2 and
+  later quote values under shell output with `-r`), and kustomize from v5.8.1
+  to v5.8.3, which includes the v5.8.2 fix that rejects a flag-like
+  `helmCharts` release name that could run a post-renderer under
+  `kustomize build --enable-helm`. The image only uses `kustomize edit`, so
+  it was not exposed to the second one.
+
 ## [0.5.1] - 2026-12-10
 
 ### Changed
