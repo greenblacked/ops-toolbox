@@ -27,7 +27,9 @@
 # or at the end of the text, whoever it names, with the blank lines around it
 # repaired (one run left, none at either end, a dangling "---" rule gone, CRLF
 # kept); the words inside a sentence, a trailer in a fence (closed or not) and
-# one indented as code are kept; a comment, review comment or review summary
+# one indented as code are kept, which includes a list item that starts with
+# code (a marker, then five or more columns of blanks, also nested or in a
+# quote) while one to four columns after the marker is a plain item and goes; a comment, review comment or review summary
 # that is only trailers is not blanked, in apply and in sweep, and sweep also
 # reaches a body that has the words and no "Generated"; the job's if:
 # prefilter starts for either word. A "---" directly under a removed line of
@@ -578,6 +580,87 @@ expect "a trailer indented by 4 spaces in a quote (indented code) is kept" \
 expect "an indented trailer stays while a plain one beside it goes" \
   $'Text.\n\n    '"$co"$'\n\n'"$co2"$'\n' \
   $'Text.\n\n    '"$co"$'\n'
+# A list item whose first line is indented code: the marker, one space, then
+# four more columns (five or more blanks in all after the marker). It is code,
+# so the line stays with its marker; one to four columns is a plain item.
+expect "a bullet item that starts with indented code (5 spaces) keeps its trailer-shaped line" \
+  $'Example:\n\n-     '"$co"$'\n      more code\n' \
+  $'Example:\n\n-     '"$co"$'\n      more code\n'
+expect "a bullet item with 6 spaces is code too" \
+  $'Example:\n\n*      '"$co"$'\n' \
+  $'Example:\n\n*      '"$co"$'\n'
+expect "an ordered item that starts with indented code is kept" \
+  $'Example:\n\n1.      '"$co"$'\n       more code\n' \
+  $'Example:\n\n1.      '"$co"$'\n       more code\n'
+expect "an ordered item with a ')' marker and 5 spaces is kept" \
+  $'Example:\n\n12)     '"$co"$'\n' \
+  $'Example:\n\n12)     '"$co"$'\n'
+expect "a bullet followed by two tabs (column 8) is code and kept" \
+  $'Example:\n\n-\t\t'"$co"$'\n' \
+  $'Example:\n\n-\t\t'"$co"$'\n'
+expect "a bullet followed by a space and a tab (column 4) is a plain item and removed" \
+  $'Example:\n\n- \t'"$co"$'\n' \
+  $'Example:\n'
+expect "an ordered marker followed by a tab (column 4) is a plain item and removed" \
+  $'Example:\n\n1.\t'"$co"$'\n' \
+  $'Example:\n'
+expect "a nested bullet whose inner item starts with indented code is kept" \
+  $'Example:\n\n- -     '"$co"$'\n' \
+  $'Example:\n\n- -     '"$co"$'\n'
+expect "a nested bullet with an ordered inner item starting with code is kept" \
+  $'Example:\n\n- 1.     '"$co"$'\n' \
+  $'Example:\n\n- 1.     '"$co"$'\n'
+expect "an outer item that starts with code keeps a bullet-shaped line that holds the trailer" \
+  $'Example:\n\n-     - '"$co"$'\n' \
+  $'Example:\n\n-     - '"$co"$'\n'
+expect "a nested item with 1 to 4 columns at each level is removed" \
+  $'Example:\n\n-   -   '"$co"$'\n' \
+  $'Example:\n'
+expect "a bullet inside a quote whose item starts with indented code is kept" \
+  $'Example:\n\n> -     '"$co"$'\n' \
+  $'Example:\n\n> -     '"$co"$'\n'
+expect "an ordered item inside a quote that starts with indented code is kept" \
+  $'Example:\n\n> 1.      '"$co"$'\n' \
+  $'Example:\n\n> 1.      '"$co"$'\n'
+expect "a quote inside a list item, then indented code, is kept" \
+  $'Example:\n\n- >     '"$co"$'\n' \
+  $'Example:\n\n- >     '"$co"$'\n'
+expect "a list inside a quote inside a list, ending in code, is kept" \
+  $'Example:\n\n- > -     '"$co"$'\n' \
+  $'Example:\n\n- > -     '"$co"$'\n'
+expect "a bullet with 1 space is removed" \
+  $'Example:\n\n- '"$co"$'\n' \
+  $'Example:\n'
+expect "a bullet with 2, 3 and 4 spaces is removed" \
+  $'Example:\n\n-  '"$co"$'\n\n-   '"$co"$'\n\n-    '"$co"$'\n' \
+  $'Example:\n'
+expect "an ordered item with 1 to 4 spaces is removed" \
+  $'Example:\n\n1. '"$co"$'\n2.  '"$co"$'\n3.   '"$co"$'\n4.    '"$co"$'\n' \
+  $'Example:\n'
+expect "a quoted bullet with 1 to 4 spaces is removed" \
+  $'> Example:\n> -    '"$co"$'\n' \
+  $'> Example:\n'
+expect "a code-item line stays while a plain trailer beside it goes" \
+  $'Example:\n\n-     '"$co"$'\n\n'"$co2"$'\n' \
+  $'Example:\n\n-     '"$co"$'\n'
+expect "a list marker with no blank after it is not a list item and the line is removed" \
+  $'Example:\n\n-'"$co"$'\n' \
+  $'Example:\n'
+# The fence tracker and this pass use the same width: a fence after a marker and
+# four or more columns of blanks (five in all after the marker, so code) is no
+# opener, one to four columns is.
+expect "a fence line that is itself item code (5 spaces) does not open a fence, so a later trailer goes" \
+  $'-     ```\n\n'"$co"$'\n' \
+  $'-     ```\n'
+expect "a fence after a bullet and 4 spaces opens a fence, so a trailer in it is kept" \
+  $'-    ```\n     '"$co"$'\n' \
+  $'-    ```\n     '"$co"$'\n'
+expect "a fence after a bullet and 1 space opens a fence, so a trailer in it is kept" \
+  $'- ```\n  '"$co"$'\n  ```\n' \
+  $'- ```\n  '"$co"$'\n  ```\n'
+expect "a fence after a nested marker and 5 spaces does not open, so a later trailer goes" \
+  $'- -     ```\n'"$co"$'\n' \
+  $'- -     ```\n'
 
 # --- cost ------------------------------------------------------------------
 # Two bodies the size of a GitHub description (the limit is 65,536
@@ -655,6 +738,22 @@ timed "a 65,000-character line of '> ' ending in a trailer is removed within the
   "Body.
 $(rep '> ' 32500)$costco" "Body.
 "
+timed "a bullet and 65,000 spaces before a trailer is kept within the time limit" \
+  "Body.
+-$(rep ' ' 65000)$costco" "Body.
+-$(rep ' ' 65000)$costco"
+timed "an ordered marker and 65,000 tabs before a trailer is kept within the time limit" \
+  "Body.
+1.$(rep $'\t' 65000)$costco" "Body.
+1.$(rep $'\t' 65000)$costco"
+timed "a line of 32,000 '- ' markers ending in a trailer is removed within the time limit" \
+  "Body.
+$(rep '- ' 32000)$costco" "Body.
+"
+timed "a line of 21,000 '> - ' prefixes ending in code-indented trailer is kept within the time limit" \
+  "Body.
+$(rep '> - ' 21000)    $costco" "Body.
+$(rep '> - ' 21000)    $costco"
 
 # --- contract --------------------------------------------------------------
 if STRIP_MODE=bogus bash "$SCRIPT" </dev/null >/dev/null 2>&1; then

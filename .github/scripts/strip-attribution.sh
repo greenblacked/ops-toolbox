@@ -37,8 +37,10 @@
 # then a colon. The same words in the middle of a line ("the Co-authored-by
 # trailer is refused") are kept, and so is a trailer in a code fence (any
 # fence, closed or not, tracked as below) or indented as code (four or more
-# columns). Where such a line sat among blank lines, one run of them stays and
-# the rest go, so no run of blank lines is left, none is left at the start or
+# columns, or a list item that starts with indented code: its marker followed
+# by five or more columns of blanks, "-     text"). Where such a line sat
+# among blank lines, one run of them stays and the rest go, so no run of blank
+# lines is left, none is left at the start or
 # end of the text, and a "---" rule left dangling at the end goes too (unless
 # it underlines a line of paragraph text). A "---" directly under a removed
 # line of plain text was its heading underline and goes with it, a rule that
@@ -177,11 +179,36 @@ strip_attribution() {
       for my $ch (split //, $ws) { $col = $ch eq "\t" ? $col + 4 - $col % 4 : $col + 1 }
       $col;
     };
-    # Is $_[0] indented as code: four or more columns of blanks, after any
-    # quote markers? Such a line is code, not a trailer.
+    # Is $_[0] code, not a trailer? Walk the container prefixes the way $opener
+    # does (quote markers, list markers, each step eats at least one byte, so
+    # the cost is linear in the length of the line). Code is four or more
+    # columns of blanks before a marker or after a quote (an indented code
+    # block), or five or more columns of blanks after a list marker (the one
+    # space the item needs, then four columns of code: "-     text"). The
+    # last is the same width at which $opener refuses a fence in an item, so
+    # the two passes agree on what is code. Columns count as in $opener: from
+    # the start of the line, quote markers not counted, a tab moves to the
+    # next multiple of 4. Blanks are taken with possessive matches, so a long
+    # run of them is read once.
     my $indented = sub {
-      $_[0] =~ /\A(?: {0,3}>[ ]?)*([ \t]*)/ or return 0;
-      $advance->(0, $1) >= 4;
+      my $l = $_[0];
+      my $col = 0;
+      pos($l) = 0;
+      while (1) {
+        $l =~ /\G([ \t]*+)/gc;
+        my $at = $advance->($col, $1);
+        return 1 if $at - $col >= 4;
+        if ($l =~ /\G> ?/gc) {
+          # a quote marker adds no columns, as in $opener
+        } elsif ($l =~ /\G([-*+]|\d{1,9}[.)])([ \t]++)/gc) {
+          my $mark = $at + length $1;
+          my $after = $advance->($mark, $2);
+          return 1 if $after - $mark >= 5;
+          $col = $after;
+        } else {
+          return 0;
+        }
+      }
     };
     # Container prefixes of a fence opener. Returns (char, length, tokens) or
     # nothing. A token is "q" for a quote marker, or the width in columns of a
