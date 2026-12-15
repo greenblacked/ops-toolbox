@@ -6,9 +6,10 @@ name: Strip attribution sweep
 # the pull request's own copy of the workflow), and anything edited while a run
 # was skipped, failed or lost the race with a quick second edit. It reads
 # issues and pull requests, issue comments, review comments and the reviews of
-# every pull request it saw, and removes the footer with the same filter, and
-# the same re-read before the write, that the event-driven job uses. See
-# .github/scripts/README.md for the rules and the limits.
+# every pull request it saw, and removes the footer and the Co-authored-by
+# lines with the same filter, and the same re-read before the write, that the
+# event-driven job uses. See .github/scripts/README.md for the rules and the
+# limits.
 #
 # Runs daily on a schedule over the last 7 days (a window wider than the
 # interval, so one failed or skipped day is covered by the next), and by hand

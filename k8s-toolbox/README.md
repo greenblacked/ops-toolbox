@@ -114,10 +114,10 @@ ask for rather than the default you inherit.
 Every tool version lives in [`versions.env`](versions.env):
 
 ```bash
-YQ_VERSION=v4.53.3
-KUBECTL_VERSION=v1.36.3
+YQ_VERSION=v4.55.1
+KUBECTL_VERSION=v1.36.8
 HELM_VERSION=v4.2.3
-KUSTOMIZE_VERSION=v5.8.1
+KUSTOMIZE_VERSION=v5.8.3
 GCLOUD_VERSION=579.0.0
 ```
 
