@@ -23,8 +23,14 @@ and `-`.
 | `deps/` | A version bump: a pinned tool, image or RouterOS release. The RouterOS version workflow pushes `deps/routeros-<version>` and a person opens the pull request. |
 | `release/` | A release pull request, `release/<MAJOR.MINOR.PATCH>`. |
 
-There is no `chore/` type, and tool-named prefixes are refused. Check a name
-with `test-env/static/check_branch_name.sh BRANCH`.
+There is no `chore/` type, and tool-named prefixes are refused. A tool name as
+a whole word anywhere in the name is refused too (`feat/<tool>-cleanup`), while
+`ai` and `bot` are refused only as the first segment. A pull request title is
+refused when it has a `chore` type, a robot emoji, attribution wording that
+names a tool or AI, or a tool tag at the start; a product name elsewhere in a
+title is fine. Check a name with
+`test-env/static/check_branch_name.sh BRANCH`, and a title with
+`test-env/static/check_branch_name.sh --title TITLE BRANCH`.
 
 ## Changelog fragments
 
