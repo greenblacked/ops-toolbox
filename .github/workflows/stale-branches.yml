@@ -1,0 +1,177 @@
+name: Stale branches
+
+# A weekly report of the branches that are done with or never started: every
+# branch except master and dev, with its tip, the tip's date, whether dev
+# already holds it, whether an open pull request uses it, and the flags
+#   merged         the tip is already in dev (the branch can go)
+#   stale          no open pull request and a tip older than the window
+#   name           the name fails the convention (check_branch_name.sh)
+# The table goes to the run's summary and each flagged branch gets a warning.
+#
+# REPORT ONLY. It never deletes a branch, never opens or edits an issue, and its
+# token cannot write: contents: read and pull-requests: read. Deleting is a
+# person's decision, taken from this list.
+#
+# The window is 30 days; by hand, with another:
+#   gh workflow run stale-branches.yml -f days=14
+# A scheduled run, and a manual run with no --ref, use the default branch's copy.
+on:
+  schedule:
+    # Off the hour and away from the other scheduled workflows (the top of the
+    # hour is heavily loaded and runs there start late). Wednesdays: no other
+    # weekly workflow runs that day.
+    - cron: '53 5 * * 3'
+  workflow_dispatch:
+    inputs:
+      days:
+        description: A branch with no open pull request whose tip is older than this many days is flagged stale
+        required: false
+        default: '30'
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: stale-branches
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Report stale branches
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Forks have no use for it: scheduled workflows are off in a fork by default.
+    if: github.repository == 'greenblacked/ops-toolbox'
+    permissions:
+      contents: read  # read branches and commits, and check out the naming rule
+      pull-requests: read  # list the open pull requests
+    steps:
+      - name: Check out the naming rule
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            test-env/static
+            .github/scripts
+          sparse-checkout-cone-mode: true
+
+      - name: List the branches
+        shell: bash
+        # The input and the token reach the script through env, never pasted
+        # into its text, and the input is checked before use. Branch names are
+        # typed by whoever pushed them: they are only ever data here, cleaned
+        # to a safe character set before they reach the summary or a workflow
+        # command.
+        env:
+          DAYS: ${{ inputs.days || '30' }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -Eeuo pipefail
+
+          if [[ ! "$DAYS" =~ ^[0-9]{1,4}$ ]]; then
+            echo '::error::days must be a whole number of days (up to 4 digits)'
+            exit 1
+          fi
+          days=$((10#$DAYS))
+          cutoff="$(date -u -d "$days days ago" +%s)"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          # Every page of 100 until a short one. A page that cannot be read
+          # fails the run: a partial list is not a report.
+          : >"$tmp/branches.tsv"
+          page=1
+          while :; do
+            gh api "repos/$GH_REPO/branches?per_page=100&page=$page" \
+              --jq '.[] | [.name, .commit.sha] | @tsv' >"$tmp/page.tsv"
+            n="$(wc -l <"$tmp/page.tsv")"
+            cat "$tmp/page.tsv" >>"$tmp/branches.tsv"
+            (( n >= 100 )) || break
+            if (( page >= 100 )); then
+              echo '::error::the branch list is still full after 100 pages; the rest cannot be reported'
+              exit 1
+            fi
+            page=$((page + 1))
+          done
+
+          # The head branches of the open pull requests from this repository.
+          gh api --paginate "repos/$GH_REPO/pulls?state=open&per_page=100" \
+            | jq -r --arg repo "$GH_REPO" '.[] | select(.head.repo.full_name == $repo) | .head.ref' \
+            | sort -u >"$tmp/pr_heads"
+
+          # clean TEXT: a name or a message made safe for a table cell and for a
+          # workflow command. Anything outside a short safe set becomes '?'.
+          clean() { printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9._/+=@#,-' '?'; }
+
+          {
+            printf '### Branches other than master and dev\n\n'
+            printf 'Report only: nothing is deleted. A branch is flagged `merged` when dev already holds its tip, `stale` when it has no open pull request and its tip is older than %d days, and `name` when its name fails the convention.\n\n' "$days"
+            printf '| Branch | Tip | Tip date | In dev | Open PR | Flags |\n'
+            printf '| --- | --- | --- | --- | --- | --- |\n'
+          } >"$tmp/table.md"
+
+          total=0 flagged=0 failed=0
+          while IFS=$'\t' read -r name sha; do
+            [[ -n "$name" ]] || continue
+            [[ "$name" != master && "$name" != dev ]] || continue
+            total=$((total + 1))
+            shown="$(clean "$name")"
+            short="${sha:0:7}"
+            if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              printf '::warning::Branch %s: the tip could not be read from the branch list\n' "$shown"
+              printf '| `%s` | ? | ? | ? | ? | unreadable |\n' "$shown" >>"$tmp/table.md"
+              failed=$((failed + 1))
+              continue
+            fi
+
+            # The tip's commit date, and dev's view of the tip: identical or
+            # behind means dev holds it. Both by sha, so the branch name never
+            # goes into a request address.
+            date_iso="" status=""
+            if ! date_iso="$(gh api "repos/$GH_REPO/commits/$sha" --jq '.commit.committer.date')" \
+               || ! status="$(gh api "repos/$GH_REPO/compare/dev...$sha?per_page=1" --jq '.status')"; then
+              printf '::warning::Branch %s: reading the tip or the comparison with dev failed\n' "$shown"
+              printf '| `%s` | `%s` | ? | ? | ? | unreadable |\n' "$shown" "$short" >>"$tmp/table.md"
+              failed=$((failed + 1))
+              continue
+            fi
+            if [[ ! "$date_iso" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]]; then
+              printf '::warning::Branch %s: the tip has no readable date\n' "$shown"
+              printf '| `%s` | `%s` | ? | ? | ? | unreadable |\n' "$shown" "$short" >>"$tmp/table.md"
+              failed=$((failed + 1))
+              continue
+            fi
+            tip_epoch="$(date -u -d "$date_iso" +%s)"
+
+            in_dev=no
+            [[ "$status" == identical || "$status" == behind ]] && in_dev=yes
+            has_pr=no
+            grep -q -x -F -e "$name" "$tmp/pr_heads" && has_pr=yes
+
+            flags=""
+            [[ "$in_dev" == yes ]] && flags="$flags merged"
+            if [[ "$has_pr" == no ]] && (( tip_epoch < cutoff )); then
+              flags="$flags stale"
+            fi
+            if [[ "$name" == -* ]] || ! test-env/static/check_branch_name.sh "$name" >/dev/null 2>&1; then
+              flags="$flags name"
+            fi
+            flags="${flags# }"
+
+            printf '| `%s` | `%s` | %s | %s | %s | %s |\n' \
+              "$shown" "$short" "${date_iso%T*}" "$in_dev" "$has_pr" "${flags:--}" >>"$tmp/table.md"
+            if [[ -n "$flags" ]]; then
+              flagged=$((flagged + 1))
+              printf '::warning::Branch %s (tip %s, %s): %s\n' "$shown" "$short" "${date_iso%T*}" "$flags"
+            fi
+          done <"$tmp/branches.tsv"
+
+          {
+            cat "$tmp/table.md"
+            printf '\n%d branch(es) other than master and dev, %d flagged, %d unreadable.\n' "$total" "$flagged" "$failed"
+          } >>"$GITHUB_STEP_SUMMARY"
+          printf '%d branch(es) other than master and dev, %d flagged, %d unreadable\n' "$total" "$flagged" "$failed"
+
+          # A branch that could not be read is a hole in the report.
+          (( failed == 0 ))

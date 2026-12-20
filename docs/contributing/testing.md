@@ -22,7 +22,7 @@ platforms present on your machine.
 | `k8s` | Bash only | Script contracts with stubbed `kubectl`; `K8S_IMAGE_SMOKE=1` builds the image. |
 | `dotfiles` | Bash and git | The installer against a scratch home directory. |
 | `python` | Host `python3` | Standard library `unittest`, plus `ruff` if installed. |
-| `static` | Bash, git, perl and jq | Repo-wide conventions, pin age, doc citations. No network. |
+| `static` | Bash, git, perl and jq | Repo-wide conventions, pin age, doc citations, tool attribution in tracked files. No network. |
 | `lint` | Pinned linters | The linters CI's Lint job runs. `LINT_FETCH=1` downloads pinned binaries. |
 | `windows` | `pwsh` | PowerShell contract checks; skipped without `pwsh`. |
 | `mikrotik` | Docker, QEMU | Boots RouterOS CHR 7.25.3 and runs every `.lua` over the API. Not in the default selection. |
@@ -48,11 +48,20 @@ The workflows in `.github/workflows/`:
   run summary.
 - `k8s-image-smoke.yml` builds and probes the toolbox image weekly.
 - `security.yml` reports repository and workflow security findings.
-- `branch-name.yml` enforces branch naming on pull requests.
+- `branch-name.yml` enforces branch naming on pull requests, and a title
+  without a `chore` type or tool attribution.
+- `stale-branches.yml` reports weekly, in its run summary, every branch other
+  than `master` and `dev`: its tip, whether `dev` holds it, whether an open pull
+  request uses it, and a flag for a merged branch, one with no open pull request
+  and an old tip, or one whose name fails the convention. It only reports; it
+  deletes nothing and opens no issue.
 - `commit-trailers.yml` fails a pull request from a branch in this repository
-  when any of its commits has a `Co-authored-by` trailer (a commit message
-  cannot be cleaned, only refused; more than 250 commits also fail, because
-  the API lists no more). It is a workflow of its own, never skipped at the job
+  when any of its commits has tool attribution: a `Co-authored-by` trailer, a
+  footer line, a phrase or address that names a tool, or an author or committer
+  identity that does (a commit message cannot be cleaned, only refused; more
+  than 250 commits also fail, because the API lists no more). It runs the
+  helper from the base commit, so a new rule applies to pull requests whose base
+  already holds it. It is a workflow of its own, never skipped at the job
   level, so its check reports on every head commit. It reads the commits from
   the API and runs the helper from the base branch, never the pull request's
   code.
@@ -76,6 +85,16 @@ The workflows in `.github/workflows/`:
   `test-env/static/test_strip_attribution.sh` covers the filter, the apply
   mode, the sweep, the manual run and the commit check (with `gh` mocked, and
   the workflow's own run steps read out of the file) and needs `perl` and `jq`.
+  `test-env/static/check_no_attribution.sh` reads every tracked text file for the
+  same attribution shapes (a footer line, a trailer line, a tool's address, a
+  "written by" phrase naming a tool or AI), including `changelog.d/` and
+  `CHANGELOG.md`, which release notes are built from, and prints each hit as
+  `path:line: rule`. A bare product name is not a hit, because the repository
+  names such tools on purpose. Its allowlist is two exact paths of test
+  fixtures. `test-env/static/test_no_attribution.sh` covers it with scratch git
+  repositories. The shapes are defined once, in
+  `.github/scripts/attribution-patterns.sh`, which the commit check and the title
+  check read too.
 - `release-prepare.yml` pushes a `release/<version>` branch for a person to
   open as a pull request. `release.yml` is run by hand afterwards: it tags
   master's HEAD, publishes the release and calls `docs.yml` for production.

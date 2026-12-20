@@ -59,6 +59,13 @@ printf '\n--- branch names ---\n'
 printf '\n--- attribution footer filter ---\n'
 "$HERE/test_strip_attribution.sh" || rc=1
 
+# Tool attribution in the tracked files is refused by shape, never by a product
+# name; the scan's own tests run first, so a scan that stopped catching a shape
+# cannot report the tree clean.
+printf '\n--- tool attribution in tracked files ---\n'
+"$HERE/test_no_attribution.sh" || rc=1
+"$HERE/check_no_attribution.sh" || rc=1
+
 printf '\n--- documentation citations ---\n'
 "$HERE/test_doc_citations.sh" || rc=1
 

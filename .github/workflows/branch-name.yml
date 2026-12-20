@@ -1,7 +1,7 @@
 name: Branch name
 
 # Holds every pull request's head branch to the naming convention, and its
-# title to "no chore type" - see CONTRIBUTING.md, "Branch names", and
+# title to no chore type and no tool attribution - see CONTRIBUTING.md, "Branch names", and
 # test-env/static/check_branch_name.sh, which is the rule itself.
 #
 # A workflow of its own rather than a job in ci.yml: "edited" is here so that
