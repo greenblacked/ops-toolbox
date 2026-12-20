@@ -12,6 +12,8 @@
 # .github/scripts/attribution-patterns.sh, which every check of this kind reads.
 #
 # Every tracked text file is read with git grep, which skips binary files.
+# A footer or trailer line counts in a source comment too: one comment marker
+# (#, //, /*, ;, %, --, <!--, rem or ') may stand before it.
 # A hit is printed as path:line: rule, never with the line's text.
 #
 # Allowlist: the paths below hold the shapes on purpose, as test fixtures. It is
@@ -130,8 +132,8 @@ scan() {
   done < <(tr '\0' '\t' <"$scratch/out")
 }
 
-scan "footer line"            "$ATTR_RE_FOOTER"
-scan "co-author trailer line" "$ATTR_RE_TRAILER"
+scan "footer line"            "$ATTR_RE_FOOTER_FILE"
+scan "co-author trailer line" "$ATTR_RE_TRAILER_FILE"
 scan "tool address"           "$ATTR_RE_LINK"
 scan "attribution phrase"     "$ATTR_RE_PHRASE"
 

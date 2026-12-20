@@ -109,6 +109,17 @@ hit "a trailer in any case, with a space"    "$(printf '%s' "$coauth" | tr '[:up
 hit "a trailer in a list item"               "- $coauth: A" "co-author trailer line"
 hit "a trailer in a quote with emphasis"     "> **$coauth**: A" "co-author trailer line"
 
+# --- in a source comment -------------------------------------------------------
+# A footer or a trailer in a code comment is still one: one comment marker may
+# stand before the line.
+for lead in '#' '##' '//' '/*' ' *' ';' '--' '<!--' 'REM' "'" '%'; do
+  hit "a footer after a '$lead' comment marker"  "$lead $gen by [Some Tool](https://example.com/tool)" "footer line"
+  hit "a trailer after a '$lead' comment marker" "$lead $coauth: A <a@example.com>" "co-author trailer line"
+done
+pass "a comment about the trailer"           "# the $coauth trailer is refused"
+pass "a comment with the documentation form" "# $gen by [Name](link)"
+pass "a comment naming a tool's cache"       "// clears the $tool renderer cache"
+
 # --- S3: a tool's address ---------------------------------------------------------
 hit "a tool's no-reply address"              "<noreply@anthrop""ic.com>" "tool address"
 hit "a hosted session link"                  "https://$tool.ai/code/session_01AbCdEfGh" "tool address"

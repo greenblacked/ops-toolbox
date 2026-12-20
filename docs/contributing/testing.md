@@ -89,7 +89,8 @@ The workflows in `.github/workflows/`:
   same attribution shapes (a footer line, a trailer line, a tool's address, a
   "written by" phrase naming a tool or AI), including `changelog.d/` and
   `CHANGELOG.md`, which release notes are built from, and prints each hit as
-  `path:line: rule`. A bare product name is not a hit, because the repository
+  `path:line: rule`. A footer or trailer line in a source comment counts too.
+  A bare product name is not a hit, because the repository
   names such tools on purpose. Its allowlist is two exact paths of test
   fixtures. `test-env/static/test_no_attribution.sh` covers it with scratch git
   repositories. The shapes are defined once, in

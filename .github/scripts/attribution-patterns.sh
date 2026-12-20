@@ -60,6 +60,14 @@ ATTR_RE_FOOTER="^${ATTR_LEAD}(${ATTR_ROBOT}[[:space:]]*)?[*_]*generated[[:space:
 # them.
 ATTR_RE_TRAILER="^${ATTR_LEAD}([0-9]+[.)][[:space:]]*)?[*_\`]*co-authored-by[*_\`]*[[:space:]]*:"
 
+# The same two line shapes for a file, where the line may also sit in a source
+# comment: one comment marker (#, //, /*, ;, %, --, <!--, rem or ') may stand
+# before the lead. Only the tracked-file scan uses these; a commit message or a
+# description has no comment syntax, so the rules above stay as they are there.
+ATTR_COMMENT="((#+|//+|/\\*+|;+|%+|--+|<!--|rem[[:space:]]|')[[:space:]]*)?"
+ATTR_RE_FOOTER_FILE="^${ATTR_LEAD}${ATTR_COMMENT}${ATTR_RE_FOOTER#^}"
+ATTR_RE_TRAILER_FILE="^${ATTR_LEAD}${ATTR_COMMENT}${ATTR_RE_TRAILER#^}"
+
 # link: the no-reply address of a tool's account, the address of a hosted
 # coding session, the address of a hosted coding task.
 ATTR_RE_LINK='noreply@anthropic\.com|claude\.ai/code/[A-Za-z0-9_-]{6,}|(chatgpt\.com|chat\.openai\.com)/codex/[A-Za-z0-9_/-]{3,}'

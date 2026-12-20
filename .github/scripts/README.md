@@ -355,7 +355,8 @@ checks read it, so a shape is defined once.
   elsewhere in a title is fine. Issue titles are not checked: no check runs on
   an issue, and rewriting a title would change what its author meant.
 - `test-env/static/check_no_attribution.sh`, the static suite's scan of every
-  tracked text file (code, documentation, `changelog.d/` and `CHANGELOG.md`).
+  tracked text file (code and its comments, documentation, `changelog.d/` and
+  `CHANGELOG.md`).
   It prints `path:line: rule` for each hit, never the line, and has an
   allowlist of exact paths that hold the shapes as test fixtures.
 
