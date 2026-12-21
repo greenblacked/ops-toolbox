@@ -52,8 +52,10 @@ every tracked script — including one added five minutes ago.
 
 **[`static/`](static/)** — `check_conventions.sh`, `check_pin_age.sh` for the
 three pin files Dependabot does not watch, the two RouterOS checks that
-need no Docker, `test_run_tests.sh` for the aggregator's own contract, and
-`test_doc_citations.sh` for the documentation ones. It discovers its own subjects from the git index rather
+need no Docker, `test_run_tests.sh` for the aggregator's own contract,
+`test_branch_name.sh` and `check_branch_name.sh` for branch names and titles,
+`check_no_attribution.sh` (with `test_no_attribution.sh`) for tool attribution
+in the tracked files, and `test_doc_citations.sh` for the documentation ones. It discovers its own subjects from the git index rather
 than keeping a list, so a new script is covered by the commit that adds it:
 the `--help` and unknown-flag contracts, shebangs, file modes, `.gitattributes`
 coverage, Bash 3.2 constructs, the deliberately-duplicated blocks, the

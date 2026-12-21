@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # check_branch_name.sh, and the places that have to agree with it.
 #
-# What is asserted: the names it accepts and refuses, the title rule, the CLI
-# contract; that every branch type is a pull_request target in each workflow
+# What is asserted: the names it accepts and refuses (a tool name as a word
+# anywhere in a branch name included), the title rules (the chore type, and tool
+# attribution by shape, never by a product name), the CLI contract; that every branch type is a pull_request target in each workflow
 # that filters on target branches (a stacked pull request onto a type missing
 # from a filter runs no checks and merges green); and that the branch names the
 # bot workflows build for themselves pass the same check their pull requests
@@ -69,6 +70,68 @@ expect 1 "a chore: title is refused"         -- --title "chore: bump golang" dep
 expect 1 "a chore(scope): title is refused"  -- --title "chore(mikrotik): test against RouterOS 7.24.6" deps/routeros-7.24.6
 expect 1 "a Chore! title is refused"         -- --title "Chore!: breaking" fix/x
 expect 1 "a good branch with a chore title fails" -- --title=chore:\ x fix/x
+
+# --- tool names in a branch name ---------------------------------------------
+# A tool name is refused as a whole word anywhere in the name (words are what is
+# between '/', '.', '_' and '-'), with a message of its own. "ai" and "bot" are
+# refused only as the first segment. "cursor" is not a bare tool name. A name
+# that only contains one inside a longer word is fine, and so is a Dependabot
+# branch, which is not ours to name.
+for b in feat/claude-cleanup fix/x-codex feat/copilot fix/a.openai.b feat/gemini_x \
+         feat/anthropic-sdk fix/chatgpt feat/macos/codex/x test/x-Claude; do
+  expect 1 "refuses '$b'" -- "$b"
+done
+for b in feat/stay-fresh-ai-caches fix/bot-retry feat/ai-docs fix/cursor-position \
+         feat/exclaude fix/codexes feat/macos/stay-fresh-caches \
+         dependabot/pip/openai-1.2.3; do
+  expect 0 "accepts $b" -- "$b"
+done
+out="$("$CHECK" feat/claude-cleanup 2>&1)"
+if [[ "$out" == *"has the tool name 'claude' in it"* && "$out" != *"named after a tool"* ]]; then
+  ok "a tool name inside a branch name gets its own message"
+else
+  err "tool token message: $out"
+fi
+
+# --- tool attribution in a title -----------------------------------------------
+# The shapes are built from pieces, so this file does not hold them whole.
+tool="Cla""ude"
+gen="Gener""ated"
+created="Crea""ted"
+robot="$(printf '\xf0\x9f\xa4\x96')"
+expect 0 "the stay_fresh title passes"           -- --title "feat(stay_fresh): clear Codex caches" feat/stay-fresh-caches
+expect 1 "a footer as a title is refused"        -- --title "$gen with $tool Code" fix/x
+expect 1 "a footer with a link is refused"       -- --title "$gen by [Some Tool](https://example.com/t)" fix/x
+expect 1 "a phrase naming a tool is refused"     -- --title "fix: written by $tool" fix/x
+expect 1 "a phrase naming AI is refused"         -- --title "docs: ${created} with an AI" fix/x
+expect 1 "a tool's session address is refused"   -- --title "fix: see https://$tool.ai/code/session_01AbCdEfGh" fix/x
+expect 1 "a robot emoji is refused"              -- --title "fix: tidy the loop $robot" fix/x
+expect 1 "a [Tool] tag is refused"               -- --title "[$tool] fix the loop" fix/x
+expect 1 "a (tool) tag is refused"               -- --title "(codex) fix the loop" fix/x
+expect 1 "a Tool: tag is refused"                -- --title "Copilot: fix the loop" fix/x
+expect 1 "an AI: tag is refused"                 -- --title "AI: fix the loop" fix/x
+expect 1 "a bot: tag is refused"                 -- --title "bot: fix the loop" fix/x
+expect 1 "a tag with a leading blank is refused" -- --title "  [ codex ] fix the loop" fix/x
+expect 1 "a two-word [Tool Code] tag is refused"  -- --title "[$tool Code] fix the loop" fix/x
+expect 1 "a two-word Tool Code: tag is refused"   -- --title "$tool Code: fix the loop" fix/x
+expect 1 "a two-word (tool agent) tag is refused" -- --title "(codex agent) fix the loop" fix/x
+expect 0 "a tool integration: title passes"       -- --title "Copilot integration: document the settings" fix/x
+expect 0 "a tool name later in a title passes"   -- --title "fix(macos): CLAUDE_CACHE_NAMES lists Claude and ChatGPT caches" fix/x
+expect 0 "ai mentioned later in a title passes"  -- --title "fix: ai caches are cleared" fix/x
+expect 0 "the word cursor in a title passes"     -- --title "fix(tui): restore the cursor position" fix/x
+expect 0 "the documentation form of a footer passes" -- --title "docs: the footer reads $gen by [Name](link)" fix/x
+expect 0 "a title with a bot word inside passes" -- --title "ci: the bot workflow opens no pull request" ci/x
+out="$("$CHECK" --title "[$tool] x" fix/x 2>&1)"
+if [[ "$out" == *"opens with a tool tag"* ]]; then ok "a tool tag in a title gets its own message"; else err "tool tag message: $out"; fi
+
+# Without the shapes the check cannot say anything is clean, so it must not pass.
+lone="$(mktemp -d)"
+mkdir -p "$lone/test-env/static"
+cp "$CHECK" "$lone/test-env/static/check_branch_name.sh"
+"$lone/test-env/static/check_branch_name.sh" fix/x >/dev/null 2>&1
+rc=$?
+rm -rf "$lone"
+if [[ "$rc" -eq 3 ]]; then ok "a missing attribution-patterns.sh exits 3, not 0"; else err "missing patterns: exit $rc, want 3"; fi
 
 # --- CLI contract ----------------------------------------------------------
 expect 0 "--help exits 0"            -- --help
