@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from release_evidence import collect
+from release_evidence import collect, compare_junit
 
 GOOD = """test_routeros_scripts.py::test_routeros_version_matches PASSED [  2%]
 ============ 72 passed, 9 xfailed, 7 warnings in 530.62s (0:08:50) =============
@@ -52,6 +52,45 @@ class ReleaseEvidenceTest(unittest.TestCase):
         self.assertEqual(evidence["archiveSha256"], "a" * 64)
         self.assertEqual(evidence["testedCommit"], "b" * 40)
         self.assertEqual((evidence["runId"], evidence["runAttempt"]), (123, 2))
+
+    def test_compare_junit(self):
+        suite = (
+            '<testsuite tests="3" failures="1" errors="0" skipped="1">'
+            '<testcase classname="chr" name="A">{}</testcase>'
+            '<testcase classname="chr" name="B">{}</testcase>'
+            '<testcase classname="chr" name="C"><skipped type="pytest.xfail"/></testcase>'
+            '</testsuite>'
+        )
+        with TemporaryDirectory() as temporary:
+            pinned = Path(temporary) / "pinned.xml"
+            candidate = Path(temporary) / "candidate.xml"
+            swapped = suite.format("", "<failure/>")
+            candidate.write_text(swapped)
+            with self.assertRaises(FileNotFoundError):
+                compare_junit(pinned, candidate)
+            pinned.write_text(suite.format("<failure/>", ""))
+            self.assertEqual(compare_junit(pinned, pinned), {"newFailures": [], "recovered": []})
+            self.assertEqual(
+                compare_junit(pinned, candidate),
+                {"newFailures": [("chr", "B")], "recovered": [("chr", "A")]},
+            )
+            with self.assertRaises(ValueError):
+                compare_junit(pinned, candidate, "0", "1")
+            for invalid in (
+                swapped.replace("<failure/>", "<error/>").replace(
+                    'failures="1" errors="0"', 'failures="0" errors="1"'
+                ),
+                swapped.replace('name="B"', 'name="A"'),
+                swapped.replace('name="B"', 'name="D"'),
+                swapped.replace('failures="1"', 'failures="0"'),
+            ):
+                candidate.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    compare_junit(pinned, candidate)
+
+    def test_invalid_digest(self):
+        with self.assertRaises(ValueError):
+            collect("7.25.2", "a" * 63, GOOD, "b" * 40, "123", "1", "2026-11-24T23:20:32Z")
 
     def test_failure(self):
         for log in (

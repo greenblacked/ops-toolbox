@@ -1,7 +1,7 @@
 name: RouterOS version check
 
 # Check MikroTik's stable feed every six hours and on demand. A changed release
-# triggers CHR once, then either a tested bump branch or a failure issue. The
+# compares two disposable CHR runs before proposing a bump. A regression
 # issue prevents expensive automatic retries until an operator closes it, and a
 # bump PR that was closed without merging is never regenerated. Never modify
 # dev/master directly; hardware safety review is still required.
@@ -62,7 +62,7 @@ jobs:
   check-test-and-propose:
     name: Check, test, and propose RouterOS bump
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 100
     # The bump branch, empty when nothing was pushed. The dispatch job below
     # reads it, so no step that runs checked-out dev code needs `actions: write`.
     outputs:
@@ -203,7 +203,7 @@ jobs:
             echo "no /dev/kvm on this runner — CHR will boot under TCG emulation"
           fi
 
-      - name: Test candidate on RouterOS CHR
+      - name: Compare pinned and candidate RouterOS CHR
         id: candidate
         if: >-
           (steps.release.outputs.update_available == 'true' || inputs.check_only == true) &&
@@ -215,7 +215,7 @@ jobs:
           ROUTEROS_VERSION: ${{ steps.release.outputs.latest }}
           EXPECT_ROUTEROS_VERSION: ${{ steps.release.outputs.latest }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           # The candidate is a version this repository has never pinned, so the
           # recorded ROUTEROS_SHA256 is the *previous* version's. Building the
           # candidate with it made the download fail its checksum every time -
@@ -238,23 +238,66 @@ jobs:
           echo "candidate digest: $ROUTEROS_SHA256"
           echo "digest=$ROUTEROS_SHA256" >> "$GITHUB_OUTPUT"
 
-          log="$RUNNER_TEMP/mikrotik-version.log"
-          set +e
-          ./run-tests.sh mikrotik 2>&1 | tee "$log"
-          rc=${PIPESTATUS[0]}
-          set -e
-          summary="$(awk '/^=== summary ===$/{p=1} p' "$log")"
-          [ -n "$summary" ] || summary="$(tail -n 20 "$log")"
-          {
-            printf '### RouterOS %s candidate test\n\n' "$ROUTEROS_VERSION"
-            printf '```text\n%s\n```\n\n' "$summary"
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit "$rc"
+          reports="$(mktemp -d "$RUNNER_TEMP/chr.XXXXXXXX")"
+          commit="$(git rev-parse HEAD)"
+          pin=mikrotik/tests/routeros-version.env
+          pinned_version="$(sed -n 's/^ROUTEROS_VERSION=//p' "$pin")"
+          pinned_digest="$(sed -n 's/^ROUTEROS_SHA256=//p' "$pin")"
+          [[ "$pinned_digest" =~ ^[0-9a-f]{64}$ && "$ROUTEROS_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          if [[ "$pinned_version" == "$ROUTEROS_VERSION" && "$pinned_digest" != "$ROUTEROS_SHA256" ]]; then
+            echo "Archive differs from the recorded pin for this version" >&2
+            exit 2
+          fi
+
+          run_chr() {
+            local role="$1" version="$2" digest="$3" log="$4" rc=0
+            local dir="$reports/$role"
+            local -a status
+            mkdir "$dir"
+            set +e
+            ROUTEROS_VERSION="$version" EXPECT_ROUTEROS_VERSION="$version" \
+              ROUTEROS_SHA256="$digest" CHR_JUNIT_DIR="$dir" \
+              ./run-tests.sh --summary-file "$dir/status.json" mikrotik -- \
+                -v --junitxml=/reports/tests.xml 2>&1 | tee "$log"
+            status=("${PIPESTATUS[@]}")
+            set -e
+            rc="${status[0]}"
+            [[ "${status[1]}" == 0 ]]
+            docker image inspect --format '{{.Id}}' pretty-useful-mikrotik-tester:1 > "$dir/tester.id"
+            # The wrapper collapses every nonzero suite exit to 1. Only pytest
+            # exit 1 with a complete report can represent assertion failures.
+            [[ "$rc" -le 1 && -s "$dir/tests.xml" ]]
+            jq -e --argjson rc "$rc" '.suites | length == 1 and
+              .[0].name == "mikrotik" and .[0].exit_code == $rc' "$dir/status.json" >/dev/null
+            if (( rc == 0 )); then
+              python3 mikrotik/tests/release_evidence.py --validate-only "$version" "$digest" "$log" "$commit"
+            fi
+            printf '%s %s SHA-256 `%s` (exit %s)\n\n' "$role" "$version" "$digest" "$rc" >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          printf '### RouterOS CHR comparison at `%s`\n\n' "$commit" >> "$GITHUB_STEP_SUMMARY"
+          run_chr pinned "$pinned_version" "$pinned_digest" "$reports/pinned.log"
+          run_chr candidate "$ROUTEROS_VERSION" "$ROUTEROS_SHA256" "$RUNNER_TEMP/mikrotik-version.log"
+          cmp "$reports/pinned/tester.id" "$reports/candidate/tester.id"
+          pinned_rc="$(jq '.suites[0].exit_code' "$reports/pinned/status.json")"
+          candidate_rc="$(jq '.suites[0].exit_code' "$reports/candidate/status.json")"
+          comparison=0
+          python3 mikrotik/tests/release_evidence.py --compare-junit \
+            "$reports/pinned/tests.xml" "$reports/candidate/tests.xml" \
+            "$pinned_rc" "$candidate_rc" > "$reports/diff.json" || comparison=$?
+          if (( comparison > 1 )); then exit 2; fi
+          sed 's/^/    /' "$reports/diff.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          if (( comparison == 1 && candidate_rc == 1 && pinned_rc == 0 )); then
+            echo "regression=true" >> "$GITHUB_OUTPUT"
+          fi
+          # A useful diagnostic diff never overrides a failed suite.
+          exit "$((comparison || pinned_rc || candidate_rc))"
 
       - name: Record a failed release-candidate test
         if: >-
           failure() &&
           steps.candidate.outcome == 'failure' &&
+          steps.candidate.outputs.regression == 'true' &&
           inputs.check_only != true
         shell: bash
         env:

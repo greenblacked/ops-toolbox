@@ -107,4 +107,9 @@ echo "=== Starting CHR (waiting for healthy state)… ==="
 docker compose "${COMPOSE_FILES[@]}" up -d --wait --wait-timeout 1800 chr
 
 echo "=== Running pytest (in tester container) ==="
-docker compose "${COMPOSE_FILES[@]}" run --rm tester "$@"
+# Only the tester gets a writable report directory. /repo stays read-only.
+report_mount=()
+if [[ -n "${CHR_JUNIT_DIR:-}" ]]; then
+  report_mount=(--volume "$CHR_JUNIT_DIR:/reports")
+fi
+docker compose "${COMPOSE_FILES[@]}" run --rm "${report_mount[@]}" tester "$@"
