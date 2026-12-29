@@ -119,3 +119,21 @@ updates:
       docs:
         patterns:
           - '*'
+
+  # The CHR tester image: the ranges in mikrotik/tests/requirements.in and the
+  # hash-locked graph beside it, maintained the same way as docs/. The image
+  # runs against a lab VM with the repository mounted read-only.
+  - package-ecosystem: pip
+    directory: /mikrotik/tests
+    target-branch: dev
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 14
+    commit-message:
+      prefix: deps
+    groups:
+      chr-tester:
+        patterns:
+          - '*'
