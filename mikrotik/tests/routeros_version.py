@@ -56,6 +56,8 @@ ZIP_SIGNATURE = b"PK\x03\x04"
 # and a floor well below any release, serve the same purpose as the two above.
 NPK_SIGNATURE = b"\x1e\xf1\xd0\xba"
 MINIMUM_NPK_BYTES = 4 * 1024 * 1024
+# Several times the largest archive. It stops an endless body filling the disk.
+MAXIMUM_DOWNLOAD_BYTES = 512 * 1024 * 1024
 # Seconds; the wait before retry n on the same host is n times this, the linear
 # backoff wget applies between its --tries.
 RETRY_DELAY_SECONDS = 2.0
@@ -176,6 +178,9 @@ def _stream_sha256(
     received = 0
     head = b""
     with urllib.request.urlopen(request, timeout=timeout) as response:
+        # urllib follows a redirect from https to plain http without a word.
+        if url.startswith("https://") and not response.geturl().startswith("https://"):
+            raise IncompleteDownload("redirected away from HTTPS")
         declared = response.headers.get("Content-Length")
         content_type = response.headers.get("Content-Type", "")
         chunked = bool(getattr(response, "chunked", False))
@@ -202,8 +207,10 @@ def _stream_sha256(
                     raise IncompleteDownload(
                         f"body starts with {head!r}, not a {signature_name} signature"
                     )
-            digest.update(chunk)
             received += len(chunk)
+            if received > MAXIMUM_DOWNLOAD_BYTES:
+                raise IncompleteDownload(f"body exceeds {MAXIMUM_DOWNLOAD_BYTES} bytes")
+            digest.update(chunk)
             if sink is not None:
                 sink.write(chunk)
     if expected is not None and received != expected:

@@ -269,11 +269,14 @@ An incompatible candidate (exit `1` from the
 [comparison](#comparing-a-candidate-with-the-pin)) opens a
 `RouterOS VERSION CHR compatibility failure` issue with the workflow link and
 the comparison summary, labelled `routeros-candidate-failure`. An inconclusive
-run files nothing and the next poll tries again. Only an open issue with that
-label, filed by the Actions bot, counts as a recorded failure, so an issue anyone else opens with
-the same title does not suppress the bump. Close that issue to allow
-another scheduled attempt, or run `check_only` manually to retest without
-changing files. CHR success is a script/API compatibility result, **not**
+run that a rerun may clear (`retryable` in `comparison.json`, or no
+`comparison.json` at all) files nothing and the next poll tries again. Any other
+inconclusive run opens a `RouterOS VERSION CHR comparison inconclusive` issue
+with the same label, which is not a compatibility verdict. Only an open issue
+with that label and one of those titles, filed by the Actions bot, stops the
+retries, so an issue anyone else opens with the same title does not suppress the
+bump. Close that issue to allow another scheduled attempt, or run `check_only`
+manually to retest without changing files. CHR success is a script/API compatibility result, **not**
 a hardware-safe-upgrade verdict for any specific router.
 
 When the workflow finds a newer stable release it compares that candidate with
@@ -295,7 +298,7 @@ upgrade. The version check workflow calls it, and it runs the same way locally:
 ```bash
 version=<candidate version>
 digest="$(python3 mikrotik/tests/routeros_version.py record-hash --version "$version" --print)"
-./mikrotik/tests/compare.sh --version "$version" --sha256 "$digest" --output /tmp/chr-comparison
+./mikrotik/tests/compare.sh --version "$version" --sha256 "$digest" --output "$(mktemp -d)"
 ```
 
 It needs Docker with compose v2, git and python3, and a `--output` directory
@@ -305,14 +308,17 @@ with the pinned version but another digest is refused.
 | Exit | Verdict | Meaning |
 | --- | --- | --- |
 | `0` | `compatible` | Green baseline, no blocking difference, upgrade passed or not applicable |
-| `1` | `regression` | A test fails on the candidate and not on the baseline, or the upgrade lost or changed configuration, or ended on the wrong version |
-| `1` | `behavior-change` | A known xfail now passes, or another outcome differs |
-| `2` | `inconclusive` | Evidence is missing or unusable, the runs are not comparable, the baseline is not green, or the environment failed |
+| `1` | `regression` | A test fails on the candidate and not on the baseline, even over a red baseline; or, with a completed baseline run, the upgrade lost or changed configuration or ended on the wrong version |
+| `1` | `behavior-change` | A known xfail now passes, another outcome differs, or every test the baseline fails passes on a green candidate |
+| `2` | `inconclusive` | Evidence is missing or unusable, the runs are not comparable, the baseline is not green, a passing test is now skipped, or the environment failed |
 | `3` | | Usage error |
 
 An xfail on both sides is a known limitation, not a regression. A change to or
-from `skipped` is listed but does not block, because the skips in this suite
-depend on whether the runner reaches MikroTik's update server.
+from `skipped` is listed and is not a behavior change, because the skips in this
+suite depend on what the runner reaches and what MikroTik publishes. A test that
+passed and is now skipped is lost coverage, so the result is inconclusive. The
+exception is the skip for a development channel that offers nothing newer than
+the candidate (`skipCategory` `no-newer-release`), which does not block.
 
 The output directory holds these JSON files, which the workflow uploads as the
 `chr-comparison-*` artifact and keeps for 90 days. The logs beside them stay on
@@ -320,12 +326,16 @@ the runner. No failure message, traceback or log line is copied into them.
 
 | File | Fields |
 | --- | --- |
-| `baseline.json`, `candidate.json` | `version`, `archiveSha256`, `testedCommit`, `testedTreeDirty`, `testerImageId`, `environment` (accelerator, OS, kernel, Docker, Python, pytest, GitHub run), `startedAt`, `finishedAt`, `state`, `failurePhase` (`build`, `boot`, `api`, `tests`), `reason`, `suiteExitCode`, `tests` (`id`, `outcome`, `durationSeconds`) |
+| `baseline.json`, `candidate.json` | `version`, `archiveSha256`, `testedCommit`, `testedTreeDirty`, `testerImageId`, `environment` (accelerator, OS, kernel, Docker, Python, pytest, GitHub run), `startedAt`, `finishedAt`, `state`, `failurePhase` (`build`, `boot`, `api`, `tests`), `reason`, `suiteExitCode`, `tests` (`id`, `outcome`, `durationSeconds`, and `skipCategory` when skipped) |
 | `upgrade.json` | `state` (`passed`, `failed`, `environment-failure`, `not-applicable`), `fromVersion`, `toVersion`, `packageSha256`, `phase`, `reason`, `lost`, `changed` |
-| `comparison.json` | `verdict`, `exitCode`, `reasons`, `newFailures`, `newPasses`, `unexpectedPasses`, `otherChanges`, `stillFailing`, `knownXfails`, both sides' version, digest and state, `upgrade`, `reproduce` |
+| `comparison.json` | `verdict`, `exitCode`, `retryable`, `reasons`, `newFailures`, `newPasses`, `unexpectedPasses`, `otherChanges`, `stillFailing`, `knownXfails`, both sides' version, digest and state, `upgrade`, `reproduce` |
 
 `comparison.md` is the same result for people, with a command that reruns the
 differing tests on the candidate.
+
+`retryable` is true only for an inconclusive result whose every cause may clear
+on a plain rerun: a suite that failed at build or preflight, a candidate package
+that did not download, or missing evidence.
 
 ### The upgrade check
 
@@ -334,10 +344,11 @@ with no ports, an address-list entry, a disabled firewall rule, a static DNS
 entry, a script and a disabled scheduler. The tester downloads nothing itself:
 the host fetches `routeros-<version>.npk`, the tester serves it, and the CHR
 pulls it with `/tool fetch`. After a reboot the CHR must report the candidate
-version with every seeded item unchanged. A package that does not arrive is an
-environment failure. A CHR that does not come back, or comes back on another
-version, has failed. A candidate that is not newer than the pin is
-`not-applicable`.
+version with every seeded item unchanged. A menu the router refuses to print
+counts as a lost item. A package that does not arrive, a dropped API connection
+while reading back, and a CHR container that stopped are environment failures. A
+CHR that does not come back, or comes back on another version, has failed. A
+candidate that is not newer than the pin is `not-applicable`.
 
 The check covers only what it seeds. It is not evidence about another
 configuration or about hardware.

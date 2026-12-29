@@ -183,6 +183,11 @@ print(int(version_key(sys.argv[2]) > version_key(sys.argv[3])))
     CHR_UPGRADE_DIR="$dir/package" \
     "$HERE/run.sh" --package "/packages/$package" --to-version "$VERSION" \
     --output /reports/upgrade.json 2>&1 | tee "$OUTPUT/upgrade.log" || true
+  if [[ -f "$dir/reports/chr-stopped" ]]; then
+    upgrade_not_run environment-failure chr-stopped \
+      "the CHR container stopped during the upgrade check"
+    return 0
+  fi
   if [[ -f "$dir/reports/upgrade.json" ]]; then
     cp "$dir/reports/upgrade.json" "$OUTPUT/upgrade.json"
     return 0

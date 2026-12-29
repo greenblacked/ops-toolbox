@@ -28,6 +28,15 @@ from chr_comparison import upgrade_record, write_json
 from lab_guard import UnsafeLabTarget, assert_disposable_chr, validate_lab_environment
 from routeros_version import Usage3Parser, validate_version
 
+try:
+    # A trap: the router answered and refused the command. Connection and
+    # protocol errors are other classes.
+    from routeros_api.exceptions import RouterOsApiCommunicationError as CommandError
+except ImportError:  # the host-side unit tests run without the client library
+
+    class CommandError(Exception):  # type: ignore[no-redef]
+        pass
+
 # What an operator sets by hand and an upgrade must not lose or rewrite. Every
 # row is inert: the rule and the scheduler are disabled, the bridge has no
 # ports, and the addresses are documentation ranges.
@@ -111,15 +120,23 @@ def seed(api: Any) -> None:
         api.get_binary_resource(path).call("add", _encode(values))
 
 
+def _menu(api: Any, path: str) -> list[dict[str, Any]]:
+    """The rows of one menu, none when the router refuses to print it."""
+    try:
+        return _rows(api, path)
+    except CommandError:
+        return []
+
+
 def snapshot(api: Any) -> dict[str, dict[str, str] | None]:
     """The user-set properties of each seeded row, None where a row is gone."""
-    identity = _rows(api, "/system/identity")
+    identity = _menu(api, "/system/identity")
     name = _text(identity[0], "name") if len(identity) == 1 else ""
     found: dict[str, dict[str, str] | None] = {
         "identity": {"name": name} if name == IDENTITY else None
     }
     for label, path, key, values in SEED:
-        matches = [row for row in _rows(api, path) if _text(row, key) == values[key]]
+        matches = [row for row in _menu(api, path) if _text(row, key) == values[key]]
         found[label] = (
             {prop: _text(matches[0], prop) for prop in values} if len(matches) == 1 else None
         )
@@ -237,14 +254,14 @@ def _wait_for_candidate(
     Uptime shorter than the time since the reboot command proves the router
     restarted, even if polling never caught the API being away.
     """
-    went_away = still_up = False
+    still_up = False
     while clock() - started < REBOOT_TIMEOUT:
         sleep(POLL_SECONDS)
         try:
             with connect() as api:
                 info = _resource(api)
         except Exception:
-            went_away, still_up = True, False
+            still_up = False
             continue
         version = _text(info, "version").strip()
         if _is_version(version, to_version):
@@ -253,7 +270,8 @@ def _wait_for_candidate(
         if uptime is not None and uptime < clock() - started:
             raise Failure("failed", "the CHR rebooted but did not run the candidate version")
         still_up = True
-    if still_up and not went_away:
+    # One dropped poll is not a restart: what counts is how the router looked last.
+    if still_up:
         raise Failure("environment-failure", "the CHR did not restart when asked to")
     raise Failure("failed", "the CHR did not return with the candidate version in time")
 
@@ -316,12 +334,18 @@ def run_upgrade(
                 api.get_binary_resource("/system").call("reboot")
         _wait_for_candidate(connect, to_version, started, clock, sleep)
         phase = "verify"
-        # Look again before reporting a difference: menus can lag a first boot.
+        # Look again before reporting a difference or a dropped connection: the
+        # router can lag behind its first boot.
         for attempt in range(3):
             if attempt:
                 sleep(10)
-            with connect() as api:
-                lost, changed = diff_snapshots(before, snapshot(api))
+            try:
+                with connect() as api:
+                    lost, changed = diff_snapshots(before, snapshot(api))
+            except Exception:
+                if attempt == 2:
+                    raise
+                continue
             if not lost and not changed:
                 return result("passed")
         return result("failed", "configuration was lost or changed by the upgrade")

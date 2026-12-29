@@ -131,9 +131,18 @@ note phase tests
 # unset under -u.
 if [[ -n "${CHR_UPGRADE_DIR:-}" ]]; then
   echo "=== Running the upgrade check (in tester container) ==="
+  rc=0
   docker compose "${COMPOSE_FILES[@]}" run --rm ${report_mount[@]+"${report_mount[@]}"} \
     --volume "$CHR_UPGRADE_DIR:/packages:ro" --entrypoint python tester \
-    /repo/mikrotik/tests/upgrade_check.py "$@"
+    /repo/mikrotik/tests/upgrade_check.py "$@" || rc=$?
+  # A CHR container that died under the check says nothing about the upgrade.
+  # Look before the trap tears the stack down.
+  if (( rc != 0 )) &&
+    running="$(docker compose "${COMPOSE_FILES[@]}" ps --status running --quiet chr)" &&
+    [[ -z "$running" ]]; then
+    note chr-stopped yes
+  fi
+  exit "$rc"
 else
   echo "=== Running pytest (in tester container) ==="
   docker compose "${COMPOSE_FILES[@]}" run --rm ${report_mount[@]+"${report_mount[@]}"} tester "$@"
