@@ -870,7 +870,7 @@ class WatcherWorkflowTests(unittest.TestCase):
         self.assertIn("author", command.split("--json", 1)[1])
         self.assertNotIn("--search", command, "search index lags; filter locally")
         self.assertIn('"app/github-actions"', text)
-        self.assertIn('item["title"] == title', text)
+        self.assertIn('item["title"] in titles', text)
 
     def test_recording_a_failure_survives_label_trouble(self) -> None:
         # The failure issue is the only record of the test evidence, so a label

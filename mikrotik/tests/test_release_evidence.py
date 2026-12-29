@@ -53,6 +53,10 @@ class ReleaseEvidenceTest(unittest.TestCase):
         self.assertEqual(evidence["testedCommit"], "b" * 40)
         self.assertEqual((evidence["runId"], evidence["runAttempt"]), (123, 2))
 
+    def test_invalid_digest(self):
+        with self.assertRaises(ValueError):
+            collect("7.25.2", "a" * 63, GOOD, "b" * 40, "123", "1", "2026-11-24T23:20:32Z")
+
     def test_failure(self):
         for log in (
             GOOD.replace("72 passed", "71 passed, 1 failed"),

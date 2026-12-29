@@ -99,12 +99,51 @@ trap_cleanup() {
 }
 trap trap_cleanup EXIT INT TERM
 
+# compare.sh sets CHR_JUNIT_DIR. The phase and accelerator written there let it
+# tell a build or boot failure from a test result.
+note() {
+  if [[ -n "${CHR_JUNIT_DIR:-}" ]]; then
+    printf '%s\n' "$2" > "$CHR_JUNIT_DIR/$1"
+  fi
+}
+accelerator=tcg
+for f in "${COMPOSE_FILES[@]}"; do
+  [[ "$f" == "$HERE/docker-compose.kvm.yml" ]] && accelerator=kvm
+done
+note accelerator "$accelerator"
+
 echo "=== Building images (downloads CHR $ROUTEROS_VERSION on first build) ==="
+note phase build
 docker compose "${COMPOSE_FILES[@]}" build
 
 echo "=== Starting CHR (waiting for healthy state)… ==="
 # --wait blocks until all started services are healthy or it times out.
+note phase boot
 docker compose "${COMPOSE_FILES[@]}" up -d --wait --wait-timeout 1800 chr
 
-echo "=== Running pytest (in tester container) ==="
-docker compose "${COMPOSE_FILES[@]}" run --rm tester "$@"
+# Only the tester gets a writable report directory. /repo stays read-only.
+report_mount=()
+if [[ -n "${CHR_JUNIT_DIR:-}" ]]; then
+  report_mount=(--volume "$CHR_JUNIT_DIR:/reports")
+fi
+note phase tests
+# ${arr[@]+...} because Bash 3.2, /bin/bash on macOS, treats an empty array as
+# unset under -u.
+if [[ -n "${CHR_UPGRADE_DIR:-}" ]]; then
+  echo "=== Running the upgrade check (in tester container) ==="
+  rc=0
+  docker compose "${COMPOSE_FILES[@]}" run --rm ${report_mount[@]+"${report_mount[@]}"} \
+    --volume "$CHR_UPGRADE_DIR:/packages:ro" --entrypoint python tester \
+    /repo/mikrotik/tests/upgrade_check.py "$@" || rc=$?
+  # A CHR container that died under the check says nothing about the upgrade.
+  # Look before the trap tears the stack down.
+  if (( rc != 0 )) &&
+    running="$(docker compose "${COMPOSE_FILES[@]}" ps --status running --quiet chr)" &&
+    [[ -z "$running" ]]; then
+    note chr-stopped yes
+  fi
+  exit "$rc"
+else
+  echo "=== Running pytest (in tester container) ==="
+  docker compose "${COMPOSE_FILES[@]}" run --rm ${report_mount[@]+"${report_mount[@]}"} tester "$@"
+fi
