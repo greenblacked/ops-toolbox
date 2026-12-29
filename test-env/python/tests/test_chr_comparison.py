@@ -33,6 +33,7 @@ OLD_DIGEST = "a" * 64
 NEW_DIGEST = "b" * 64
 XFAIL = '<skipped type="pytest.xfail" message="SECRET-REASON"/>'
 SKIP = '<skipped type="pytest.skip" message="offline"/>'
+NOTHING_NEWER = '<skipped type="pytest.skip" message="%s"/>' % chr_comparison.NO_NEWER_RELEASE
 FAIL = '<failure message="SECRET-MESSAGE">SECRET-TRACEBACK</failure>'
 XPASS = '<failure message="[XPASS(strict)] SECRET-REASON">[XPASS(strict)]</failure>'
 ERROR = '<error message="SECRET-MESSAGE"/>'
@@ -147,6 +148,20 @@ class JUnitTests(Workspace):
         tests = self.parse(junit({"a": "", "b": FAIL + FAIL}, subtests=5))
         self.assertEqual([test["outcome"] for test in tests], ["passed", "failed"])
 
+    def test_skips_carry_a_category_and_never_the_message(self) -> None:
+        cases = {"a": NOTHING_NEWER, "b": SKIP, "c": NOTHING_NEWER + SKIP, "d": ""}
+        tests = self.parse(junit(cases))
+        self.assertEqual(
+            [test.get("skipCategory") for test in tests],
+            ["no-newer-release", "other", "other", None],
+        )
+        self.assertNotIn("offline", json.dumps(tests))
+        self.assertNotIn(chr_comparison.NO_NEWER_RELEASE, json.dumps(tests))
+
+    def test_the_expected_skip_is_still_worded_that_way(self) -> None:
+        source = (MIKROTIK_TESTS / "test_routeros_scripts.py").read_text(encoding="utf-8")
+        self.assertIn('pytest.skip("%s")' % chr_comparison.NO_NEWER_RELEASE, source)
+
     def test_untrustworthy_reports_are_refused(self) -> None:
         good = junit({"a": "", "b": FAIL})
         for xml in (
@@ -239,20 +254,105 @@ class CompareTests(Workspace):
                 self.assertEqual(result["unexpectedPasses"], ["chr::x"])
                 self.assertEqual(result["newPasses"], [])
 
-    def test_a_skip_that_depends_on_reachability_is_reported_not_blocking(self) -> None:
-        result = self.compare({"a": "", "b": SKIP}, {"a": SKIP, "b": ""})
+    def test_the_skip_for_no_newer_release_does_not_block(self) -> None:
+        result = self.compare({"a": "", "b": SKIP}, {"a": NOTHING_NEWER, "b": ""})
         self.assertEqual(result["verdict"], "compatible")
         self.assertEqual(len(result["otherChanges"]), 2)
+
+    def test_a_passing_test_that_is_now_skipped_is_inconclusive(self) -> None:
+        result = self.compare({"a": "", "b": ""}, {"a": SKIP, "b": ""})
+        self.assertEqual((result["verdict"], result["exitCode"]), ("inconclusive", 2))
+        self.assertFalse(result["retryable"])
+        self.assertIn(
+            "tests that passed on the baseline were skipped on the candidate", result["reasons"]
+        )
+        (change,) = result["otherChanges"]
+        self.assertEqual((change["id"], change["skipCategory"]), ("chr::a", "other"))
+        self.assertIn("`chr::a: passed -> skipped`", chr_comparison.render_markdown(result))
 
     def test_pass_becoming_xfail_is_a_behavior_change(self) -> None:
         self.assertEqual(self.compare({"a": ""}, {"a": XFAIL})["verdict"], "behavior-change")
 
     def test_baseline_that_is_not_green_cannot_be_compatible(self) -> None:
-        for after in ({"a": FAIL}, {"a": ""}):
-            with self.subTest(after=after):
-                result = self.compare({"a": FAIL}, after)
+        for before, after in (
+            ({"a": FAIL}, {"a": FAIL}),
+            ({"a": FAIL}, {"a": SKIP}),
+            ({"a": FAIL, "b": FAIL}, {"a": "", "b": FAIL}),
+        ):
+            with self.subTest(before=before, after=after):
+                result = self.compare(before, after)
                 self.assertEqual((result["verdict"], result["exitCode"]), ("inconclusive", 2))
                 self.assertIn("baseline is not green", result["reasons"])
+                self.assertFalse(result["retryable"])
+
+    def test_a_red_baseline_that_the_candidate_fixes_is_a_behavior_change(self) -> None:
+        result = self.compare({"a": FAIL, "x": XFAIL}, {"a": "", "x": XFAIL})
+        self.assertEqual((result["verdict"], result["exitCode"]), ("behavior-change", 1))
+        self.assertEqual(result["newPasses"], ["chr::a"])
+
+    def test_only_build_preflight_and_missing_evidence_are_retryable(self) -> None:
+        good = self.record("baseline", {"a": ""})
+        absent = self.root / "absent.json"
+        self.assertTrue(chr_comparison.compare_records(absent, absent)["retryable"])
+        for phase, retryable in (
+            ("build", True),
+            (None, True),
+            ("boot", False),
+            ("tests", False),
+        ):
+            with self.subTest(phase=phase):
+                candidate = self.record("candidate", phase=phase, code=1)
+                result = chr_comparison.compare_records(good, candidate)
+                self.assertEqual(result["verdict"], "inconclusive")
+                self.assertEqual(result["retryable"], retryable)
+        # One cause that a rerun cannot clear is enough.
+        other = self.record("candidate", phase="build", code=1, commit="d" * 40)
+        self.assertFalse(chr_comparison.compare_records(good, other)["retryable"])
+        self.assertFalse(self.compare({"a": ""}, {"a": ""})["retryable"])
+        self.assertFalse(self.compare({"a": ""}, {"a": FAIL})["retryable"])
+
+    def test_which_upgrade_problems_are_retryable(self) -> None:
+        for phase, retryable in (
+            ("download", True),
+            ("build", True),
+            ("boot", False),
+            ("chr-stopped", False),
+            ("reboot", False),
+        ):
+            with self.subTest(phase=phase):
+                upgrade = self.upgrade("environment-failure", phase=phase)
+                result = self.compare({"a": ""}, {"a": ""}, upgrade)
+                self.assertEqual(result["retryable"], retryable)
+        missing = chr_comparison.compare_records(
+            self.root / "baseline.json", self.root / "candidate.json", self.root / "absent.json"
+        )
+        self.assertTrue(missing["retryable"])
+
+    def test_a_failed_upgrade_needs_a_completed_baseline_to_be_a_regression(self) -> None:
+        candidate = self.record("candidate", {"a": ""})
+        upgrade = self.root / "upgrade.json"
+        chr_comparison.write_json(upgrade, self.upgrade("failed"))
+        for baseline in (self.root / "absent.json", self.record("baseline", phase="boot", code=1)):
+            with self.subTest(baseline=baseline):
+                result = chr_comparison.compare_records(baseline, candidate, upgrade)
+                self.assertEqual((result["verdict"], result["exitCode"]), ("inconclusive", 2))
+                self.assertIn("the baseline-to-candidate upgrade check failed", result["reasons"])
+
+    def test_a_new_failure_over_a_red_baseline_is_still_a_regression(self) -> None:
+        result = self.compare({"a": FAIL, "b": ""}, {"a": FAIL, "b": FAIL})
+        self.assertEqual((result["verdict"], result["exitCode"]), ("regression", 1))
+
+    def test_upgrade_phase_and_reason_must_be_text(self) -> None:
+        for extra in ({"phase": ["boot"]}, {"reason": {"a": 1}}):
+            with self.subTest(extra=extra):
+                result = self.compare({"a": ""}, {"a": ""}, self.upgrade("passed", **extra))
+                self.assertEqual(result["exitCode"], 2)
+                self.assertEqual(result["upgrade"]["reason"], chr_comparison.MISSING_UPGRADE)
+
+    def test_the_upgrade_reason_cannot_break_out_of_markdown(self) -> None:
+        upgrade = self.upgrade("environment-failure", phase="boot`", reason="a` @someone\n# b")
+        markdown = chr_comparison.render_markdown(self.compare({"a": ""}, {"a": ""}, upgrade))
+        self.assertIn("(phase `boot'`: `a' @someone # b`)", markdown)
 
     def test_missing_or_unreadable_baseline_fails_closed(self) -> None:
         candidate = self.record("candidate", {"a": ""})
@@ -317,6 +417,14 @@ class CompareTests(Workspace):
         record = chr_comparison.upgrade_record(state, "7.25.3", "7.26", digest=NEW_DIGEST)
         record.update(extra)
         return record
+
+    def test_the_upgrade_is_reproduced_into_a_fresh_directory(self) -> None:
+        result = self.compare({"a": ""}, {"a": ""}, self.upgrade("failed"))
+        self.assertEqual(
+            result["reproduce"][-1],
+            './mikrotik/tests/compare.sh --version 7.26 --sha256 %s --output "$(mktemp -d)"'
+            % NEW_DIGEST,
+        )
 
     def test_upgrade_state_decides_the_verdict(self) -> None:
         for upgrade, verdict, code in (
@@ -506,6 +614,54 @@ class UpgradeTests(Workspace):
         result = self.run_upgrade(FakeRouter(ignore_reboot=True))
         self.assertEqual((result["state"], result["phase"]), ("environment-failure", "reboot"))
 
+    def test_one_dropped_poll_is_not_a_restart(self) -> None:
+        router = FakeRouter(ignore_reboot=True)
+        connect = router.connect
+        polls = []
+
+        def flaky():
+            if ("/system", "reboot") in router.writes:
+                polls.append(None)
+                if len(polls) == 2:
+                    raise ConnectionError("dropped")
+            return connect()
+
+        router.connect = flaky
+        result = self.run_upgrade(router)
+        self.assertEqual((result["state"], result["phase"]), ("environment-failure", "reboot"))
+        self.assertGreater(len(polls), 2)
+
+    def verify_with(self, router: FakeRouter, error: Exception, times: int) -> dict:
+        """Make the first `times` reads of the bridge menu after the reboot raise."""
+        remaining = [times]
+        plain = router.get_binary_resource
+
+        def get_binary_resource(path):
+            if (
+                path == "/interface/bridge"
+                and ("/system", "reboot") in router.writes
+                and remaining[0]
+            ):
+                remaining[0] -= 1
+                raise error
+            return plain(path)
+
+        router.get_binary_resource = get_binary_resource
+        return self.run_upgrade(router)
+
+    def test_verification_is_retried_after_a_dropped_connection(self) -> None:
+        result = self.verify_with(FakeRouter(), ConnectionError("dropped"), 2)
+        self.assertEqual(result["state"], "passed", result)
+
+    def test_a_connection_that_stays_broken_is_an_environment_failure(self) -> None:
+        result = self.verify_with(FakeRouter(), ConnectionError("dropped"), 3)
+        self.assertEqual((result["state"], result["phase"]), ("environment-failure", "verify"))
+
+    def test_a_menu_the_router_refuses_to_print_is_a_lost_row(self) -> None:
+        result = self.verify_with(FakeRouter(), upgrade_check.CommandError("SECRET", b""), 3)
+        self.assertEqual((result["state"], result["lost"]), ("failed", ["bridge pu_ut_bridge"]))
+        self.assertNotIn("SECRET", json.dumps(result))
+
     def test_transfer_problems_are_environment_failures(self) -> None:
         for behaviour in ({"fetch_error": True}, {"size": 3}):
             with self.subTest(behaviour=behaviour):
@@ -611,6 +767,25 @@ class FetchPackageTests(Workspace):
                 self.assertIn(message, str(caught.exception))
                 self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_a_body_over_the_cap_is_refused(self) -> None:
+        cap = mock.patch.object(routeros_version, "MAXIMUM_DOWNLOAD_BYTES", 100)
+        with cap, self.assertRaises(routeros_version.ReleaseError) as caught:
+            self.fetch((self.BODY,))
+        self.assertIn("body exceeds 100 bytes", str(caught.exception))
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_a_redirect_away_from_https_is_refused(self) -> None:
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        response.geturl.return_value = "http://mirror.invalid/routeros.npk"
+        opener = mock.patch.object(
+            routeros_version.urllib.request, "urlopen", return_value=response
+        )
+        with opener, self.assertRaises(routeros_version.IncompleteDownload) as caught:
+            routeros_version._stream_sha256("https://download.invalid/routeros.npk", 1)
+        self.assertIn("redirected away from HTTPS", str(caught.exception))
+        response.read.assert_not_called()
+
     def test_package_url(self) -> None:
         self.assertEqual(
             routeros_version.npk_download_urls("7.26")[0],
@@ -627,17 +802,23 @@ if args[0] == "image":
     print("PYTHON_VERSION=3.14.6" if "Env" in args[3] else "sha256:tester")
 elif args[0] == "version":
     print("29.0.0")
+elif args[0] == "compose" and "ps" in args:
+    # run.sh asks only for a running chr.
+    if scenario != "chr-stopped":
+        print("0123456789ab")
 elif args[0] == "compose" and "build" in args:
     sys.exit(1 if scenario == "candidate-build" and version == "7.26" else 0)
 elif args[0] == "compose" and "run" in args:
     mounts = dict(a.split(":")[1::-1] for a in args if ":/" in a and not a.startswith("-"))
     reports = mounts["/reports"]
     if "/repo/mikrotik/tests/upgrade_check.py" in args:
+        broken = scenario in ("chr-stopped", "upgrade-failed")
         with open(os.path.join(reports, "upgrade.json"), "w") as out:
-            json.dump({"schema": 1, "state": "passed", "fromVersion": version,
+            json.dump({"schema": 1, "state": "failed" if broken else "passed",
+                       "fromVersion": version,
                        "toVersion": "7.26", "packageSha256": "0" * 64,
                        "lost": [], "changed": []}, out)
-        sys.exit(0)
+        sys.exit(int(broken))
     fail = scenario == "regression" and version == "7.26"
     child = '<failure message="SECRET-MESSAGE"/>' if fail else ""
     with open(os.path.join(reports, "tests.xml"), "w") as out:
@@ -763,6 +944,17 @@ class CompareScriptTests(Workspace):
         self.assertEqual((code, result.get("verdict")), (2, "inconclusive"), log)
         self.assertEqual(result["upgrade"]["phase"], "download")
 
+    def test_a_failed_upgrade_is_a_regression(self) -> None:
+        code, log, result = self.run_compare("upgrade-failed")
+        self.assertEqual((code, result.get("verdict")), (1, "regression"), log)
+
+    def test_a_chr_that_stopped_during_the_upgrade_is_not_a_failed_upgrade(self) -> None:
+        code, log, result = self.run_compare("chr-stopped")
+        self.assertEqual((code, result.get("verdict")), (2, "inconclusive"), log)
+        self.assertEqual(result["upgrade"]["state"], "environment-failure", log)
+        self.assertEqual(result["upgrade"]["phase"], "chr-stopped", log)
+        self.assertFalse(result["retryable"])
+
     def test_older_candidate_has_no_upgrade(self) -> None:
         code, log, result = self.run_compare(version="7.24")
         self.assertEqual((code, result.get("verdict")), (0, "compatible"), log)
@@ -786,13 +978,118 @@ class WorkflowTests(unittest.TestCase):
         text = (REPO_ROOT / ".github/workflows/routeros-version.yml").read_text(encoding="utf-8")
         return text.split("- name: %s\n" % name, 1)[1].split("\n      - name:", 1)[0]
 
-    def test_only_an_incompatibility_files_an_issue(self) -> None:
-        compare = self.step("Compare pinned and candidate RouterOS CHR")
+    def script(self, name: str) -> str:
+        """The step's run block as the shell receives it."""
+        block = self.step(name).split("        run: |\n", 1)[1]
+        match = re.match(r"(?:(?: {10}.*)?\n)+", block + "\n")
+        assert match is not None
+        return textwrap.dedent(match.group(0))
+
+    def bash(self, script: str, **env) -> str:
+        done = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", script],
+            env={**os.environ, **env},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(done.returncode, 0, done.stdout)
+        return done.stdout
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "needs bash and jq")
+    def test_which_results_are_marked_for_an_issue(self) -> None:
+        compare = self.script("Compare pinned and candidate RouterOS CHR")
         self.assertIn("mikrotik/tests/compare.sh", compare)
-        self.assertIn('[ "$rc" -eq 1 ]', compare)
-        self.assertIn(
+        tail = compare[compare.index('if [ "$rc" -eq 1 ]') : compare.index('exit "$rc"')]
+        inconclusive = {"verdict": "inconclusive", "retryable": False}
+        for rc, comparison, expected in (
+            (0, {"verdict": "compatible", "retryable": False}, ""),
+            (1, {"verdict": "regression", "retryable": False}, "incompatible=true\n"),
+            (2, inconclusive, "inconclusive=true\n"),
+            (2, {**inconclusive, "retryable": True}, ""),
+            (2, None, ""),
+            (3, inconclusive, ""),
+        ):
+            with self.subTest(rc=rc, comparison=comparison), tempfile.TemporaryDirectory() as tmp:
+                if comparison is not None:
+                    chr_comparison.write_json(Path(tmp) / "comparison.json", comparison)
+                output = Path(tmp) / "github-output"
+                output.touch()
+                self.bash("rc=%d\n%s" % (rc, tail), reports=tmp, GITHUB_OUTPUT=str(output))
+                self.assertEqual(output.read_text(encoding="utf-8"), expected)
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_the_issue_says_whether_it_is_a_verdict(self) -> None:
+        condition = self.step("Record a failed release-candidate test")
+        for wanted in (
             "steps.candidate.outputs.incompatible == 'true'",
-            self.step("Record a failed release-candidate test"),
+            "steps.candidate.outputs.inconclusive == 'true'",
+            "inputs.check_only != true",
+        ):
+            self.assertIn(wanted, condition)
+        script = self.script("Record a failed release-candidate test")
+        # gh is replaced: record what it was asked to file.
+        gh = (
+            'gh() { case "$1 $2" in "label list") echo held ;; "issue create") '
+            'echo "ARGS $*"; cat "$6" ;; esac; }\n'
+        )
+        for inconclusive, title, wording in (
+            ("", "RouterOS 7.26 CHR compatibility failure", "found a regression"),
+            ("true", "RouterOS 7.26 CHR comparison inconclusive", "**not** a compatibility"),
+        ):
+            with self.subTest(inconclusive=inconclusive), tempfile.TemporaryDirectory() as tmp:
+                filed = self.bash(
+                    gh + script,
+                    TARGET_VERSION="7.26",
+                    INCONCLUSIVE=inconclusive,
+                    FAILURE_LABEL="held",
+                    RUNNER_TEMP=tmp,
+                    GITHUB_SERVER_URL="https://example.invalid",
+                    GITHUB_REPOSITORY="o/r",
+                    GITHUB_RUN_ID="1",
+                )
+                self.assertIn("--title %s --body-file" % title, filed)
+                self.assertIn("--label held", filed)
+                self.assertIn(wording, filed)
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_either_title_stops_the_retries(self) -> None:
+        script = self.script("Check for existing failed candidate")
+        for title, found in (
+            ("RouterOS 7.26 CHR compatibility failure", True),
+            ("RouterOS 7.26 CHR comparison inconclusive", True),
+            ("RouterOS 7.2 CHR comparison inconclusive", False),
+        ):
+            with self.subTest(title=title), tempfile.TemporaryDirectory() as tmp:
+                issues = json.dumps(
+                    [{"title": title, "url": "u1", "author": {"login": "app/github-actions"}}]
+                )
+                output = Path(tmp) / "github-output"
+                output.touch()
+                self.bash(
+                    "gh() { printf '%s' \"$ISSUES\"; }\n" + script,
+                    ISSUES=issues,
+                    TARGET_VERSION="7.26",
+                    FAILURE_LABEL="held",
+                    GITHUB_OUTPUT=str(output),
+                )
+                self.assertEqual(
+                    output.read_text(encoding="utf-8"), "url=u1\n" if found else ""
+                )
+
+    def test_ci_runs_these_tests_when_a_file_they_copy_changes(self) -> None:
+        ci = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        pattern = re.search(r"emit python\s+'([^']+)'", ci)
+        assert pattern is not None
+        for name in ("compare.sh", "run.sh", "docker-compose.yml", "requirements.txt"):
+            with self.subTest(name=name):
+                self.assertRegex("mikrotik/tests/" + name, pattern.group(1))
+
+    def test_nothing_is_uploaded_without_a_digest(self) -> None:
+        self.assertIn(
+            "if: always() && steps.candidate.outputs.digest != ''",
+            self.step("Upload CHR comparison evidence"),
         )
 
     def test_only_json_is_uploaded(self) -> None:

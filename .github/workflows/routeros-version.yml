@@ -2,8 +2,9 @@ name: RouterOS version check
 
 # Check MikroTik's stable feed every six hours and on demand. A changed release
 # is compared with the pin on disposable CHR VMs, upgrade included
-# (mikrotik/tests/compare.sh), before a bump is proposed. An incompatibility
-# issue prevents expensive automatic retries until an operator closes it, and a
+# (mikrotik/tests/compare.sh), before a bump is proposed. An issue for an
+# incompatibility, or for an inconclusive result that a rerun would not clear,
+# prevents expensive automatic retries until an operator closes it, and a
 # bump PR that was closed without merging is never regenerated. Never modify
 # dev/master directly; hardware safety review is still required.
 #
@@ -165,6 +166,7 @@ jobs:
         run: |
           set -euo pipefail
           title="RouterOS ${TARGET_VERSION} CHR compatibility failure"
+          inconclusive_title="RouterOS ${TARGET_VERSION} CHR comparison inconclusive"
           # Only an issue this workflow filed counts: it carries the label and
           # the Actions bot as author. The repository is public, so a title
           # alone would let anyone open a lookalike issue and switch the bump
@@ -175,16 +177,17 @@ jobs:
           # and has its own rate limit.
           issues="$(gh issue list --state open --label "$FAILURE_LABEL" \
             --limit 100 --json title,url,author)"
-          url="$(printf '%s' "$issues" | TARGET_TITLE="$title" python3 -c '
+          url="$(printf '%s' "$issues" |
+            TARGET_TITLE="$title" INCONCLUSIVE_TITLE="$inconclusive_title" python3 -c '
           import json, os, sys
-          title = os.environ["TARGET_TITLE"]
+          titles = (os.environ["TARGET_TITLE"], os.environ["INCONCLUSIVE_TITLE"])
           bots = ("app/github-actions", "github-actions")
           print(next((item["url"] for item in json.load(sys.stdin)
-                      if item["title"] == title and (item.get("author") or {}).get("login") in bots), ""))
+                      if item["title"] in titles and (item.get("author") or {}).get("login") in bots), ""))
           ')"
           if [ -n "$url" ]; then
             echo "url=$url" >> "$GITHUB_OUTPUT"
-            echo "Candidate already failed; see $url (close issue to retry)."
+            echo "Candidate already has an open issue; see $url (close issue to retry)."
           fi
 
       # /dev/kvm is crw-rw---- root:kvm and the runner user is not in that
@@ -245,16 +248,21 @@ jobs:
           if [ -f "$reports/comparison.md" ]; then
             cat "$reports/comparison.md" >> "$GITHUB_STEP_SUMMARY"
           fi
-          # Only exit 1 says something about the candidate. Anything else is
-          # inconclusive and files no issue, so the next poll tries again.
+          # Only exit 1 says something about the candidate. An inconclusive run
+          # that a rerun may clear files no issue, so the next poll tries again.
           if [ "$rc" -eq 1 ]; then
             echo "incompatible=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 2 ] && [ -f "$reports/comparison.json" ] &&
+            jq -e '.verdict == "inconclusive" and .retryable == false' \
+              "$reports/comparison.json" >/dev/null; then
+            echo "inconclusive=true" >> "$GITHUB_OUTPUT"
           fi
           exit "$rc"
 
       # JSON only: the logs beside these files are not evidence.
       - name: Upload CHR comparison evidence
-        if: always() && steps.candidate.outcome != 'skipped'
+        # No digest means nothing ran, and an upload failure would hide why.
+        if: always() && steps.candidate.outputs.digest != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: chr-comparison-${{ steps.release.outputs.latest }}-${{ github.run_attempt }}
@@ -270,22 +278,33 @@ jobs:
         if: >-
           failure() &&
           steps.candidate.outcome == 'failure' &&
-          steps.candidate.outputs.incompatible == 'true' &&
+          (steps.candidate.outputs.incompatible == 'true' ||
+          steps.candidate.outputs.inconclusive == 'true') &&
           inputs.check_only != true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_VERSION: ${{ steps.release.outputs.latest }}
+          INCONCLUSIVE: ${{ steps.candidate.outputs.inconclusive }}
         run: |
           set -euo pipefail
           title="RouterOS ${TARGET_VERSION} CHR compatibility failure"
+          if [ "$INCONCLUSIVE" = "true" ]; then
+            title="RouterOS ${TARGET_VERSION} CHR comparison inconclusive"
+          fi
           body="$RUNNER_TEMP/routeros-candidate-failure.md"
           {
             echo "The official stable feed reported RouterOS ${TARGET_VERSION}."
             echo
-            echo "The candidate CHR comparison found a regression, a behavior change"
-            echo "or a failed upgrade check."
-            echo "This is **not** evidence of an hAP ax2 hardware regression."
+            if [ "$INCONCLUSIVE" = "true" ]; then
+              echo "The candidate CHR comparison reached no result, and running it again"
+              echo "unchanged is unlikely to help."
+              echo "This is **not** a compatibility verdict."
+            else
+              echo "The candidate CHR comparison found a regression, a behavior change"
+              echo "or a failed upgrade check."
+              echo "This is **not** evidence of an hAP ax2 hardware regression."
+            fi
             echo
             echo "- [Failed workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
             echo "- Baseline remains unchanged; do not promote this version."
@@ -303,7 +322,7 @@ jobs:
           labels="$(gh label list --search "$FAILURE_LABEL" --json name --jq '.[].name' || true)"
           if ! printf '%s\n' "$labels" | grep -Fxq "$FAILURE_LABEL"; then
             gh label create "$FAILURE_LABEL" --color B60205 \
-              --description "RouterOS release candidate that failed the CHR test" \
+              --description "RouterOS release candidate held back by the CHR check" \
               || echo "::warning::could not create label $FAILURE_LABEL"
           fi
           if ! gh issue create --title "$title" --body-file "$body" --label "$FAILURE_LABEL"; then
@@ -459,7 +478,7 @@ jobs:
             elif [ -n "$PENDING_BRANCH" ]; then
               printf '\n`%s` is already pushed and has no pull request, so the candidate was not retested. This run did not produce or verify its contents: review the diff, then open it into `dev`, or delete the branch to retest:\n\n%s\n' "$PENDING_BRANCH" "$COMPARE_URL"
             elif [ -n "$PREVIOUS_FAILURE_URL" ]; then
-              printf '\nPreviously failed candidate: %s\n' "$PREVIOUS_FAILURE_URL"
+              printf '\nCandidate held by an open issue: %s\n' "$PREVIOUS_FAILURE_URL"
             elif [ "$CHECK_ONLY_REQUESTED" = 'true' ]; then
               printf '\nCheck-only mode: no repository changes were made.\n'
             fi

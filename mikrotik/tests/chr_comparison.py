@@ -38,6 +38,13 @@ MAX_ID = 500
 MAX_LISTED = 30
 MAX_TEXT = 200
 MAX_SELECTED = 20
+# The one skip that says something about the release rather than the runner, as
+# test_routeros_scripts.py words it. Only the category reaches the JSON.
+NO_NEWER_RELEASE = "the development channel offers nothing newer than the pinned release"
+MISSING_UPGRADE = "upgrade evidence is missing or unreadable"
+# An inconclusive run caused only by these may succeed when simply run again.
+RETRYABLE_SUITE_PHASES = (None, "build")
+RETRYABLE_UPGRADE_PHASES = ("build", "download")
 
 
 class ReportError(ValueError):
@@ -46,6 +53,8 @@ class ReportError(ValueError):
 
 def parse_junit(path: Path) -> list[dict[str, Any]]:
     """Read one complete pytest suite into sorted {id, outcome, durationSeconds}.
+
+    A skipped test also gets a skipCategory.
 
     A test with subtests carries one <failure> or <skipped> child per subtest
     that failed or skipped, and each subtest also counts towards `tests`. The
@@ -95,6 +104,9 @@ def parse_junit(path: Path) -> list[dict[str, Any]]:
             "outcome": outcome,
             "durationSeconds": round(duration, 3),
         }
+        if outcome == "skipped":
+            expected = all(child.get("message") == NO_NEWER_RELEASE for child in skipped)
+            tests[identity]["skipCategory"] = "no-newer-release" if expected else "other"
     totals = (root.get("errors"), root.get("failures"), root.get("skipped"))
     count = root.get("tests", "")
     if not tests or totals != ("0", str(failures), str(skips)):
@@ -286,16 +298,21 @@ def load_record(path: Path, role: str) -> tuple[dict[str, Any] | None, str | Non
         if state not in ("completed", "environment-failure"):
             raise ValueError("invalid state")
         outcomes: dict[str, str] = {}
+        skips: dict[str, str] = {}
         for test in record["tests"]:
             identity, outcome = test["id"], test["outcome"]
             if not isinstance(identity, str) or identity in outcomes or outcome not in OUTCOMES:
                 raise ValueError("invalid test entry")
             outcomes[identity] = outcome
+            if outcome == "skipped":
+                expected = test.get("skipCategory") == "no-newer-release"
+                skips[identity] = "no-newer-release" if expected else "other"
         if state == "completed" and not outcomes:
             raise ValueError("completed run without tests")
     except (OSError, ValueError, KeyError, TypeError):
         return None, "%s evidence is missing or unreadable" % role
     record["outcomes"] = outcomes
+    record["skips"] = skips
     return record, None
 
 
@@ -308,6 +325,9 @@ def load_upgrade(path: Path) -> dict[str, Any]:
         for key in ("lost", "changed"):
             if not all(isinstance(item, str) for item in record[key]):
                 raise ValueError("invalid item list")
+        for key in ("phase", "reason"):
+            if not isinstance(record.get(key), (str, type(None))):
+                raise ValueError("invalid %s" % key)
         for key in ("fromVersion", "toVersion"):
             if not _matches(VERSION_RE, record.get(key)):
                 raise ValueError("invalid version")
@@ -319,7 +339,7 @@ def load_upgrade(path: Path) -> dict[str, Any]:
         return {
             "state": "environment-failure",
             "phase": None,
-            "reason": "upgrade evidence is missing or unreadable",
+            "reason": MISSING_UPGRADE,
             "lost": [],
             "changed": [],
         }
@@ -343,7 +363,9 @@ def _side(record: Mapping[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-def diff_outcomes(before: Mapping[str, str], after: Mapping[str, str]) -> dict[str, list[Any]]:
+def diff_outcomes(
+    before: Mapping[str, str], after: Mapping[str, str], skips: Mapping[str, str]
+) -> dict[str, list[Any]]:
     diff: dict[str, list[Any]] = {
         "newFailures": [],
         "newPasses": [],
@@ -366,7 +388,10 @@ def diff_outcomes(before: Mapping[str, str], after: Mapping[str, str]) -> dict[s
         elif old == "failed" and new == "passed":
             diff["newPasses"].append(identity)
         else:
-            diff["otherChanges"].append({"id": identity, "baseline": old, "candidate": new})
+            change = {"id": identity, "baseline": old, "candidate": new}
+            if new == "skipped":
+                change["skipCategory"] = skips.get(identity, "other")
+            diff["otherChanges"].append(change)
     return diff
 
 
@@ -396,15 +421,35 @@ def reproduce_commands(result: Mapping[str, Any]) -> list[str]:
     commands = [command]
     if result["upgrade"]["state"] in ("failed", "environment-failure"):
         commands.append(
-            "./mikrotik/tests/compare.sh --version %s --sha256 %s --output /tmp/chr-comparison"
+            './mikrotik/tests/compare.sh --version %s --sha256 %s --output "$(mktemp -d)"'
             % (side["version"], side["archiveSha256"])
         )
     return commands
 
 
-def _blocks(change: Mapping[str, str]) -> bool:
-    """A skip depends on what the runner could reach, so it is reported only."""
+def _lost_coverage(change: Mapping[str, str]) -> bool:
+    """A test that passed and now does not run, for no reason tied to the release."""
+    return (
+        change["baseline"] == "passed"
+        and change["candidate"] == "skipped"
+        and change.get("skipCategory") != "no-newer-release"
+    )
+
+
+def _differs(change: Mapping[str, str]) -> bool:
+    """A skip depends on what the runner could reach, so it is no behavior change."""
     return "skipped" not in (change["baseline"], change["candidate"])
+
+
+def _blocks(change: Mapping[str, str]) -> bool:
+    return _differs(change) or _lost_coverage(change)
+
+
+def _all_fixed(before: Mapping[str, str], after: Mapping[str, str]) -> bool:
+    """Whether the candidate is green and passes everything the baseline failed."""
+    return not any(outcome in RED for outcome in after.values()) and all(
+        after[identity] == "passed" for identity, outcome in before.items() if outcome in RED
+    )
 
 
 def compare_records(
@@ -414,6 +459,8 @@ def compare_records(
     baseline, baseline_problem = load_record(baseline_path, "baseline")
     candidate, candidate_problem = load_record(candidate_path, "candidate")
     reasons = [problem for problem in (baseline_problem, candidate_problem) if problem]
+    # One entry per cause of an inconclusive verdict: can a rerun alone clear it?
+    causes = [True] * len(reasons)
     for role, record in (("baseline", baseline), ("candidate", candidate)):
         if record is not None and record["state"] != "completed":
             phase = record.get("failurePhase")
@@ -421,15 +468,19 @@ def compare_records(
                 "%s run is an environment failure (%s)"
                 % (role, phase if phase in PHASES else "preflight")
             )
+            causes.append(phase in RETRYABLE_SUITE_PHASES)
     if baseline is not None and candidate is not None:
         if baseline["testedCommit"] != candidate["testedCommit"]:
             reasons.append("the runs tested different commits")
+            causes.append(False)
         if not reasons:
             images = (baseline.get("testerImageId"), candidate.get("testerImageId"))
             if not all(images) or images[0] != images[1]:
                 reasons.append("the runs did not use the same tester image")
+                causes.append(False)
             if baseline["outcomes"].keys() != candidate["outcomes"].keys():
                 reasons.append("the runs selected different tests")
+                causes.append(False)
 
     known = candidate if candidate is not None else baseline
     result: dict[str, Any] = {
@@ -441,26 +492,38 @@ def compare_records(
         "candidate": _side(candidate),
     }
     if reasons or baseline is None or candidate is None:
-        result.update(diff_outcomes({}, {}))
+        result.update(diff_outcomes({}, {}, {}))
         verdict = "inconclusive"
     else:
-        diff = diff_outcomes(baseline["outcomes"], candidate["outcomes"])
+        before, after = baseline["outcomes"], candidate["outcomes"]
+        diff = diff_outcomes(before, after, candidate["skips"])
         result.update(diff)
+        lost = any(_lost_coverage(change) for change in diff["otherChanges"])
         if diff["newFailures"]:
             verdict = "regression"
             reasons.append("tests fail on the candidate that did not fail on the baseline")
-        elif any(outcome in RED for outcome in baseline["outcomes"].values()):
-            verdict = "inconclusive"
-            reasons.append("baseline is not green")
+        elif any(outcome in RED for outcome in before.values()):
+            if _all_fixed(before, after):
+                verdict = "behavior-change"
+                reasons.append("the baseline fails tests that pass on the candidate")
+            else:
+                verdict = "inconclusive"
+                reasons.append("baseline is not green")
+                causes.append(False)
         elif (
             diff["unexpectedPasses"]
             or diff["newPasses"]
-            or any(_blocks(change) for change in diff["otherChanges"])
+            or any(_differs(change) for change in diff["otherChanges"])
         ):
             verdict = "behavior-change"
             reasons.append("test outcomes differ between baseline and candidate")
+        elif lost:
+            verdict = "inconclusive"
+            causes.append(False)
         else:
             verdict = "compatible"
+        if lost:
+            reasons.append("tests that passed on the baseline were skipped on the candidate")
 
     if upgrade_path is None:
         upgrade: dict[str, Any] = {"state": "skipped", "lost": [], "changed": []}
@@ -484,15 +547,23 @@ def compare_records(
                 "changed": [],
             }
         if upgrade["state"] == "failed":
-            verdict = "regression"
             reasons.append("the baseline-to-candidate upgrade check failed")
+            # Without a completed baseline run the failure cannot be blamed on
+            # the candidate.
+            if baseline is not None and baseline["state"] == "completed":
+                verdict = "regression"
         elif upgrade["state"] == "environment-failure":
             reasons.append("the upgrade check is an environment failure")
+            causes.append(
+                upgrade.get("phase") in RETRYABLE_UPGRADE_PHASES
+                or upgrade.get("reason") == MISSING_UPGRADE
+            )
             if verdict == "compatible":
                 verdict = "inconclusive"
     result["upgrade"] = upgrade
     result["verdict"] = verdict
     result["exitCode"] = EXIT_CODES[verdict]
+    result["retryable"] = verdict == "inconclusive" and bool(causes) and all(causes)
     result["reasons"] = reasons
     result["reproduce"] = reproduce_commands(result)
     return result
@@ -565,7 +636,7 @@ def render_markdown(result: Mapping[str, Any]) -> str:
     lines += ["", "**Upgrade check:** %s" % upgrade["state"]]
     if upgrade.get("reason"):
         lines.append(
-            "(phase `%s`: %s)" % (_escape(upgrade.get("phase")), _escape(upgrade["reason"]))
+            "(phase `%s`: `%s`)" % (_escape(upgrade.get("phase")), _escape(upgrade["reason"]))
         )
     lines += _listed("Configuration lost by the upgrade", upgrade["lost"])
     lines += _listed("Configuration changed by the upgrade", upgrade["changed"])
