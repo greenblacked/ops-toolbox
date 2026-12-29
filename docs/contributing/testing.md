@@ -43,8 +43,9 @@ The workflows in `.github/workflows/`:
   the Linux suite matrix, Python helpers and the conventions suite.
 - `chr.yml` runs the RouterOS CHR integration nightly, on demand, and on
   pull requests that touch `mikrotik/`.
-- `routeros-version.yml` tests a newer CHR and pushes a version-bump branch;
-  it opens no pull request, so a person opens it from the compare link in the
+- `routeros-version.yml` compares a newer CHR with the pinned one
+  (`mikrotik/tests/compare.sh`, upgrade check included) and pushes a
+  version-bump branch; it opens no pull request, so a person opens it from the compare link in the
   run summary.
 - `k8s-image-smoke.yml` builds and probes the toolbox image weekly.
 - `security.yml` reports repository and workflow security findings.
