@@ -59,7 +59,8 @@ def collect(version, digest, log, commit, run_id, attempt, tested_at):
 
 
 def main():
-    version, digest, log_path, commit = sys.argv[1:]
+    validate_only = sys.argv[1:2] == ["--validate-only"]
+    version, digest, log_path, commit = sys.argv[2:] if validate_only else sys.argv[1:]
     tested_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     payload = collect(
         version,
@@ -70,6 +71,8 @@ def main():
         os.environ["GITHUB_RUN_ATTEMPT"],
         tested_at,
     )
+    if validate_only:
+        return
     directory = Path(__file__).resolve().parent / "evidence"
     directory.mkdir(exist_ok=True)
     path = directory / (version + ".json")

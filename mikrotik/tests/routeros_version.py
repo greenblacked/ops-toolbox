@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import http.client
+import os
 import re
 import sys
 import time
@@ -14,6 +15,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
+from typing import BinaryIO
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent.parent
@@ -50,6 +52,12 @@ MINIMUM_CHR_ARCHIVE_BYTES = 8 * 1024 * 1024
 # size, this is a property of the bytes being hashed, so it also catches an
 # error page served as application/xml or a CDN handing back the wrong object.
 ZIP_SIGNATURE = b"PK\x03\x04"
+# The x86_64 RouterOS package the CHR upgrade check installs. Its header magic,
+# and a floor well below any release, serve the same purpose as the two above.
+NPK_SIGNATURE = b"\x1e\xf1\xd0\xba"
+MINIMUM_NPK_BYTES = 4 * 1024 * 1024
+# Several times the largest archive. It stops an endless body filling the disk.
+MAXIMUM_DOWNLOAD_BYTES = 512 * 1024 * 1024
 # Seconds; the wait before retry n on the same host is n times this, the linear
 # backoff wget applies between its --tries.
 RETRY_DELAY_SECONDS = 2.0
@@ -120,7 +128,15 @@ class IncompleteDownload(ReleaseError):
     """The transfer did not deliver a whole CHR archive."""
 
 
-def _stream_sha256(url: str, timeout: int) -> tuple[str, int]:
+def _stream_sha256(
+    url: str,
+    timeout: int,
+    sink: BinaryIO | None = None,
+    signature: bytes = ZIP_SIGNATURE,
+    signature_name: str = "ZIP",
+    floor: int | None = None,
+    what: str = "CHR archive",
+) -> tuple[str, int]:
     """Hash one URL's body, refusing to return a digest for a partial transfer.
 
     Nothing below urllib establishes that a body arrived whole, and this is
@@ -152,12 +168,19 @@ def _stream_sha256(url: str, timeout: int) -> tuple[str, int]:
     Whatever the headers already rule out is refused before the body is read,
     so a mirror answering with a page costs one round trip per attempt rather
     than a download the size of the image.
+
+    The defaults describe the CHR archive. fetch_package passes the npk's
+    signature and floor, and a `sink` that receives the bytes being hashed.
     """
+    floor = MINIMUM_CHR_ARCHIVE_BYTES if floor is None else floor
     request = urllib.request.Request(url, headers={"User-Agent": "ops-toolbox/1"})
     digest = hashlib.sha256()
     received = 0
     head = b""
     with urllib.request.urlopen(request, timeout=timeout) as response:
+        # urllib follows a redirect from https to plain http without a word.
+        if url.startswith("https://") and not response.geturl().startswith("https://"):
+            raise IncompleteDownload("redirected away from HTTPS")
         declared = response.headers.get("Content-Length")
         content_type = response.headers.get("Content-Type", "")
         chunked = bool(getattr(response, "chunked", False))
@@ -173,30 +196,34 @@ def _stream_sha256(url: str, timeout: int) -> tuple[str, int]:
             raise IncompleteDownload("no Content-Length and no chunked framing")
         if content_type.split(";", 1)[0].strip().lower().startswith("text/"):
             raise IncompleteDownload(f"served {content_type!r}, not an archive")
-        if expected is not None and expected < MINIMUM_CHR_ARCHIVE_BYTES:
+        if expected is not None and expected < floor:
             raise IncompleteDownload(
-                f"{expected} bytes is too small to be a CHR archive "
-                f"(floor {MINIMUM_CHR_ARCHIVE_BYTES})"
+                f"{expected} bytes is too small to be a {what} (floor {floor})"
             )
         for chunk in iter(lambda: response.read(1024 * 1024), b""):
-            if len(head) < len(ZIP_SIGNATURE):
-                head += chunk[: len(ZIP_SIGNATURE) - len(head)]
-                if len(head) == len(ZIP_SIGNATURE) and head != ZIP_SIGNATURE:
+            if len(head) < len(signature):
+                head += chunk[: len(signature) - len(head)]
+                if len(head) == len(signature) and head != signature:
                     raise IncompleteDownload(
-                        f"body starts with {head!r}, not a ZIP signature"
+                        f"body starts with {head!r}, not a {signature_name} signature"
                     )
-            digest.update(chunk)
             received += len(chunk)
+            if received > MAXIMUM_DOWNLOAD_BYTES:
+                raise IncompleteDownload(f"body exceeds {MAXIMUM_DOWNLOAD_BYTES} bytes")
+            digest.update(chunk)
+            if sink is not None:
+                sink.write(chunk)
     if expected is not None and received != expected:
         raise IncompleteDownload(
             f"transfer ended after {received} of {expected} bytes"
         )
-    if head != ZIP_SIGNATURE:
-        raise IncompleteDownload(f"body starts with {head!r}, not a ZIP signature")
-    if received < MINIMUM_CHR_ARCHIVE_BYTES:
+    if head != signature:
         raise IncompleteDownload(
-            f"{received} bytes is too small to be a CHR archive "
-            f"(floor {MINIMUM_CHR_ARCHIVE_BYTES})"
+            f"body starts with {head!r}, not a {signature_name} signature"
+        )
+    if received < floor:
+        raise IncompleteDownload(
+            f"{received} bytes is too small to be a {what} (floor {floor})"
         )
     return digest.hexdigest(), received
 
@@ -227,13 +254,34 @@ def compute_sha256(
     A digest that cannot be traced to a host is what made two mirrors serving
     two bodies indistinguishable from a truncated download.
     """
+    digest, received, url = _with_retries(
+        chr_download_urls(version),
+        lambda url: _stream_sha256(url, timeout),
+        "CHR archive",
+        attempts,
+        retry_delay,
+        sleep,
+    )
+    print(f"hashed {received} bytes from {url}", file=sys.stderr)
+    return digest
+
+
+def _with_retries(
+    urls: Sequence[str],
+    transfer: Callable[[str], tuple[str, int]],
+    what: str,
+    attempts: int,
+    retry_delay: float,
+    sleep: Callable[[float], None],
+) -> tuple[str, int, str]:
+    """Run `transfer` on each host in turn until one delivers the whole body."""
     errors = []
-    for url in chr_download_urls(version):
+    for url in urls:
         for attempt in range(1, attempts + 1):
             if attempt > 1:
                 sleep(retry_delay * (attempt - 1))
             try:
-                digest, received = _stream_sha256(url, timeout)
+                digest, received = transfer(url)
             except urllib.error.HTTPError as exc:
                 errors.append(f"{url} (attempt {attempt}/{attempts}): HTTP {exc.code}")
                 if 400 <= exc.code < 500 and exc.code not in RETRYABLE_CLIENT_ERRORS:
@@ -242,9 +290,53 @@ def compute_sha256(
             except (OSError, http.client.HTTPException, IncompleteDownload) as exc:
                 errors.append(f"{url} (attempt {attempt}/{attempts}): {exc}")
                 continue
-            print(f"hashed {received} bytes from {url}", file=sys.stderr)
-            return digest
-    raise ReleaseError("cannot download the CHR archive: " + "; ".join(errors))
+            return digest, received, url
+    raise ReleaseError(f"cannot download the {what}: " + "; ".join(errors))
+
+
+def fetch_package(
+    version: str,
+    output: Path,
+    timeout: int = 300,
+    attempts: int = 3,
+    retry_delay: float = RETRY_DELAY_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str:
+    """Download the x86_64 npk to `output` and return its SHA-256.
+
+    TLS and the completeness checks are all the integrity there is: nothing
+    publishes a checksum to compare against. `output` appears only once the
+    whole body has passed them.
+    """
+    partial = output.with_name(output.name + ".partial")
+
+    def transfer(url: str) -> tuple[str, int]:
+        with open(partial, "wb") as sink:
+            return _stream_sha256(
+                url,
+                timeout,
+                sink=sink,
+                signature=NPK_SIGNATURE,
+                signature_name="NPK",
+                floor=MINIMUM_NPK_BYTES,
+                what="RouterOS package",
+            )
+
+    try:
+        digest, received, url = _with_retries(
+            npk_download_urls(version),
+            transfer,
+            "RouterOS package",
+            attempts,
+            retry_delay,
+            sleep,
+        )
+        os.replace(partial, output)
+    finally:
+        if partial.exists():
+            partial.unlink()
+    print(f"downloaded {received} bytes from {url}", file=sys.stderr)
+    return digest
 
 
 def version_key(value: str) -> tuple[int, int, int]:
@@ -317,6 +409,14 @@ def chr_download_urls(version: str) -> list[str]:
 
 def chr_download_url(version: str) -> str:
     return chr_download_urls(version)[0]
+
+
+def npk_download_urls(version: str) -> list[str]:
+    checked = validate_version(version)
+    return [
+        f"https://{host}/routeros/{checked}/routeros-{checked}.npk"
+        for host in ("download.mikrotik.com", "cdn.mikrotik.com")
+    ]
 
 
 def verify_chr_download(version: str, timeout: int = 30) -> None:
@@ -533,6 +633,11 @@ def _record_hash(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fetch_package(args: argparse.Namespace) -> int:
+    print(fetch_package(validate_version(args.version), Path(args.output)))
+    return 0
+
+
 class Usage3Parser(argparse.ArgumentParser):
     """An ArgumentParser that exits 3 on a usage error, the way the rest of the
     tree does.
@@ -590,6 +695,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="print the digest instead of writing it to the version file",
     )
     record.set_defaults(func=_record_hash)
+
+    package = subparsers.add_parser(
+        "fetch-package",
+        help="download the x86_64 RouterOS package and print its SHA-256",
+    )
+    package.add_argument("--version", required=True)
+    package.add_argument("--output", required=True, help="file to write")
+    package.set_defaults(func=_fetch_package)
     return parser
 
 

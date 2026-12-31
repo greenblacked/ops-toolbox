@@ -6,9 +6,9 @@ RUN apk add --no-cache bash
 
 WORKDIR /opt/tester
 
+# A hash-locked graph, generated from requirements.in.
 COPY requirements.txt /opt/tester/requirements.txt
-RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 
 COPY tester/entrypoint.sh /opt/tester/entrypoint.sh
 RUN chmod +x /opt/tester/entrypoint.sh

@@ -226,7 +226,9 @@ jobs:
           # scripts under node (test_docs_worker.py, test_docs_site.py) and
           # reads mkdocs.yml and two docs files, so a change to any of those
           # alone has to wake it; the docs workflow only builds the site.
-          emit python        '(\.py$|^pyproject\.toml$|^test-env/python/|^worker/|^overrides/|^mkdocs\.yml$|^docs/stylesheets/theme/rpt-theme\.css$|^docs/getting-started/quick-start\.md$)'
+          # test_chr_comparison.py runs the two CHR runner scripts for real,
+          # beside copies of the compose file and the tester's lock.
+          emit python        '(\.py$|^mikrotik/tests/((compare|run)\.sh|docker-compose\.yml|requirements\.txt)$|^pyproject\.toml$|^test-env/python/|^worker/|^overrides/|^mkdocs\.yml$|^docs/stylesheets/theme/rpt-theme\.css$|^docs/getting-started/quick-start\.md$)'
           emit workflow      '^\.github/workflows/.*\.ya?ml$'
           emit dockerfile    '(^|/)Dockerfile$'
           emit manifests     '^(k8s-toolbox/(examples|debug)/|linux/cloud-init/).*\.ya?ml$'

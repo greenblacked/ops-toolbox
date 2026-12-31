@@ -1,0 +1,7 @@
+# Top-level requirements of the CHR tester image (tester/Dockerfile).
+# requirements.txt is generated from this file and locks the full graph with
+# hashes. Do not edit that file by hand. To change a version, edit the range here
+# and regenerate with the command in the header of requirements.txt (uv, Python
+# 3.14). Dependabot (.github/dependabot.yml) bumps both together.
+RouterOS-api>=0.21,<1
+pytest>=8,<10
