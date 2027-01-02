@@ -729,9 +729,9 @@ an issue.
       each release with its [`CHANGELOG.md`](CHANGELOG.md) section as the notes.
 - [ ] **Branch protection on `master`.** Require the CI checks that already run,
       so the gates in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) are
-      binding rather than advisory. Note the constraint recorded there: jobs are
-      never skipped at the job level, precisely so a required check always
-      reports.
+      binding rather than advisory. The `Required CI` aggregate checks that
+      selected jobs ran and that unselected jobs skipped intentionally. The
+      historical `Test / conventions` check also requires aggregate success.
 - [ ] **The `dev` branch.** Create it from `master` once the branch flow
       lands, protect it like `master` (required CI checks, pull requests only),
       and keep `master` as the default branch. Merge `master` back into `dev`

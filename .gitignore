@@ -63,3 +63,6 @@ WS/*
 # The documentation site's Worker: npm's install and wrangler's local state.
 worker/node_modules/
 worker/.wrangler/
+
+# Local browser smoke-test dependencies.
+test-env/docs-browser/node_modules/

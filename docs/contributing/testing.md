@@ -135,3 +135,37 @@ Every package has a `tests/run.sh` that takes no required arguments and exits
 non-zero on failure. Test bodies are hand-rolled Bash harnesses; see
 `git/tests/test_git_scripts.sh` in the repository for the shape. Docker suites
 mount the repository read-only, so scratch state goes under `/tmp`.
+
+## Required CI and browser checks
+
+`Required CI` runs after the CI jobs, including on failure. It checks the
+change-selection outputs, expected matrix inventory and job conclusions.
+Selected suites must produce a passing `run-tests.sh --summary-file` record.
+Each matrix leg uploads its execution outcome, and the gate checks those
+records against the expected inventory. The job summary shows expected and
+actual results.
+The native macOS job runs when either native macOS or Bash 3.2 checks are
+selected. Windows and Python jobs run when their respective filters select them.
+The historical `Test / conventions` check depends on the aggregate, keeping
+the existing branch rule binding. Other required check names remain in place.
+
+After a successful run on the target branches, a maintainer can add
+`Required CI` to the branch rules, verify it reports on both selected and
+unselected changes, then review removal of the legacy checks. This change
+does not alter GitHub rulesets or deployment environments.
+
+For a docs-only change, the previous workflow started native macOS, native
+Windows and Python runners even when their steps skipped. The new job
+conditions avoid those three starts when their filters are false. The gate and
+compatibility check add two Ubuntu jobs and matrix records add artifact
+transfers. Matrix jobs retain their existing
+Ubuntu startup costs. These are job-count estimates, not measured billing
+or elapsed-time savings. The docs build adds browser installation and smoke
+tests, so its cost increases. Measure actual durations in Actions before
+estimating net savings.
+
+The Docs site build installs the locked Playwright package without install
+scripts, verifies registry signatures and installs Chromium and WebKit.
+It serves the strict MkDocs output on loopback and checks navigation, search
+focus, code copying, theme switching and narrow-screen overflow. The existing
+Wrangler dry-run and deployment protections still apply.

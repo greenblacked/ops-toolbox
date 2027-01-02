@@ -65,6 +65,7 @@ on:
       - mkdocs.yml
       - 'overrides/**'
       - 'worker/**'
+      - 'test-env/docs-browser/**'
       - ROADMAP.md
       - CHANGELOG.md
       - .github/workflows/docs.yml
@@ -75,6 +76,7 @@ on:
       - mkdocs.yml
       - 'overrides/**'
       - 'worker/**'
+      - 'test-env/docs-browser/**'
       - ROADMAP.md
       - CHANGELOG.md
       - .github/workflows/docs.yml
@@ -295,6 +297,31 @@ jobs:
       - name: Check the Worker without deploying it
         working-directory: worker
         run: npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/worker-out"
+
+      - name: Install locked browser test dependencies
+        working-directory: test-env/docs-browser
+        run: npm ci --ignore-scripts
+
+      - name: Verify browser package registry signatures
+        working-directory: test-env/docs-browser
+        run: npm audit signatures
+
+      - name: Install Chromium and WebKit
+        working-directory: test-env/docs-browser
+        run: ./node_modules/.bin/playwright install --with-deps chromium webkit
+
+      - name: Smoke-test the built site
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m http.server 8000 --bind 127.0.0.1 --directory site >"$RUNNER_TEMP/docs-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl --silent --fail http://127.0.0.1:8000/ >/dev/null; then break; fi
+            sleep 1
+          done
+          node test-env/docs-browser/smoke.cjs
 
       - name: Upload the site
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

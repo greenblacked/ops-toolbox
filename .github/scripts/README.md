@@ -403,3 +403,12 @@ header), an empty body, a body that is not a 40-character SHA, or a live
 commit the repository does not know, prints an `::error::` and exits non-zero,
 so the job fails and nothing is deployed; re-run the workflow later. See
 [Deployment](../../docs/contributing/deployment.md).
+
+## `required-ci.py`
+
+The CI workflow calls this Python helper with `summary FILE SUITE...` to
+validate each selected suite's explicit execution record, and with
+`gate DIRECTORY` to verify the job outcomes and matrix artifacts.
+The gate fails if a selected test did not run or if an expected matrix
+record is missing, duplicated, or invalid. Its summary distinguishes
+intentional skips from required execution.
