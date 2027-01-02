@@ -8,5 +8,8 @@
   "engines": { "node": ">=22.12" },
   "devDependencies": {
     "wrangler": "4.171.1"
+  },
+  "overrides": {
+    "ws": "8.23.4"
   }
 }
