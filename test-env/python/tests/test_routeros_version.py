@@ -32,7 +32,7 @@ def write_documentation_fixture(root: Path, version: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         if relative == Path("docs/platforms/routeros-compatibility.md"):
             path.write_text(
-                f"| Canonical integration version | **{version}** (pin) |\n"
+                "<!-- routeros-evidence -->\n"
                 "| Historical candidate | RouterOS 7.20 passed |\n",
                 encoding="utf-8",
             )
@@ -122,7 +122,7 @@ class RouterOSVersionTests(unittest.TestCase):
             for relative in routeros_version.DOCUMENTATION_FILES:
                 text = (root / relative).read_text(encoding="utf-8")
                 if relative == Path("docs/platforms/routeros-compatibility.md"):
-                    self.assertIn("| Canonical integration version | **7.23.3** ", text)
+                    self.assertIn("<!-- routeros-evidence -->", text)
                     self.assertIn("RouterOS 7.20 passed", text)
                 else:
                     self.assertIn("RouterOS 7.23.3", text)
@@ -136,7 +136,7 @@ class RouterOSVersionTests(unittest.TestCase):
             doc = root / "docs/platforms/routeros-compatibility.md"
             doc.parent.mkdir(parents=True)
             doc.write_text(
-                "| Canonical integration version | **7.24.5** (pin) |\n"
+                "<!-- routeros-evidence -->\n"
                 "| Candidate tested | RouterOS 7.24.5 stable on 2026-10-24 |\n",
                 encoding="utf-8",
             )
@@ -144,7 +144,7 @@ class RouterOSVersionTests(unittest.TestCase):
                 root, "7.24.5", "7.25", files=[Path("docs/platforms/routeros-compatibility.md")]
             )
             updated = doc.read_text(encoding="utf-8")
-            self.assertIn("| Canonical integration version | **7.25** ", updated)
+            self.assertIn("<!-- routeros-evidence -->", updated)
             self.assertIn("RouterOS 7.24.5 stable on 2026-10-24", updated)
 
     def test_bump_rejects_same_or_older_version(self) -> None:

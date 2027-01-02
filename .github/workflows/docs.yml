@@ -69,6 +69,8 @@ on:
       - CHANGELOG.md
       - .github/workflows/docs.yml
       - .github/scripts/stage-stale.sh
+      - 'mikrotik/tests/evidence/**'
+      - mikrotik/tests/routeros-version.env
   pull_request:
     paths:
       - 'docs/**'
@@ -79,6 +81,8 @@ on:
       - CHANGELOG.md
       - .github/workflows/docs.yml
       - .github/scripts/stage-stale.sh
+      - 'mikrotik/tests/evidence/**'
+      - mikrotik/tests/routeros-version.env
   workflow_call:
     inputs:
       tag:

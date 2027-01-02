@@ -460,17 +460,11 @@ def _replace_documented_version(
     for relative in files:
         path = repo_root / relative
         text = path.read_text(encoding="utf-8")
-        # The compatibility page preserves dated candidate-test evidence. Only
-        # advance its canonical pin row; do not rewrite historical test results,
-        # versioned branch names or links when subsequent releases arrive.
+        # The compatibility page derives its pin from routeros-version.env at
+        # build time. Preserve the marker and historical observations unchanged.
         if relative == Path("docs/platforms/routeros-compatibility.md"):
-            old_marker = f"| Canonical integration version | **{current}** "
-            new_marker = f"| Canonical integration version | **{target}** "
-            if text.count(old_marker) != 1:
-                raise ReleaseError(
-                    f"expected exactly one canonical pin for {current!r} in {relative}"
-                )
-            updates.append((path, text.replace(old_marker, new_marker, 1)))
+            if text.count("<!-- routeros-evidence -->") != 1:
+                raise ReleaseError(f"expected exactly one evidence marker in {relative}")
             continue
         if not pattern.search(text):
             raise ReleaseError(f"expected {current!r} in {relative}; refusing partial bump")

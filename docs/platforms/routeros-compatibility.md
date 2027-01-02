@@ -6,14 +6,13 @@ device-specific upgrade readiness.
 
 ## Current verification
 
-| Signal | Recorded result |
-| --- | --- |
-| Canonical integration version | **7.25.3** (`mikrotik/tests/routeros-version.env` in this revision) |
-| Most recent candidate tested here | **RouterOS 7.25 stable** |
-| Candidate test date | October 24, 2026 |
-| CHR integration result | **71 passed, 10 expected failures, 7 warnings**, no unexpected failures |
-| Candidate branch | [`chr/test-routeros-7.25`](https://github.com/greenblacked/ops-toolbox/tree/chr/test-routeros-7.25) |
-| Reproducible evidence | [Successful RouterOS 7.25 CHR run](https://github.com/greenblacked/ops-toolbox/actions/runs/40087017702) |
+<!-- routeros-evidence -->
+
+### Historical snapshot
+
+RouterOS 7.25 stable recorded 71 passed, 10 expected failures and 7 warnings
+on October 24, 2026. The [historical CHR run](https://github.com/greenblacked/ops-toolbox/actions/runs/40087017702)
+is retained for reference. It does not validate the current pin.
 
 !!! report "What is actually validated"
     CI verifies the downloaded image checksum, boots RouterOS CHR in QEMU,

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the repository-wide static convention checks.
 #
-# Needs bash and git, plus perl and jq for test_strip_attribution.sh (which
+# Needs bash, git, python3 3.9+, perl and jq for test_strip_attribution.sh (which
 # reports a missing one up front) — no Docker, no network. That is deliberate:
 # these checks should still run on a machine where the Docker suites cannot.
 # python3 with PyYAML is used when present (check_conventions.sh says when it
@@ -65,6 +65,14 @@ printf '\n--- attribution footer filter ---\n'
 printf '\n--- tool attribution in tracked files ---\n'
 "$HERE/test_no_attribution.sh" || rc=1
 "$HERE/check_no_attribution.sh" || rc=1
+
+printf '\n--- script catalog and RouterOS evidence ---\n'
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))'; then
+  python3 -B -m unittest discover -s "$REPO_ROOT/test-env/python/tests" -p 'test_script_catalog.py' -v || rc=1
+else
+  echo "Python 3.9+ is required for script catalog validation" >&2
+  rc=1
+fi
 
 printf '\n--- documentation citations ---\n'
 "$HERE/test_doc_citations.sh" || rc=1

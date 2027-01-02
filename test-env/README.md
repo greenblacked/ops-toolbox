@@ -27,6 +27,7 @@ form of the distinction above.
 | --- | --- | --- |
 | **Bash and `git`** | [`static/`](static/) | The whole of it. `run.sh` exits early without `git`, because every check discovers its subjects from the git index. **No Docker, no network.** |
 | **`python3`** | [`python/`](python/) | The suite picks `/usr/bin/python3` on macOS deliberately — that is the interpreter the shell scripts call, and it is 3.9. It runs under stdlib `unittest`, so nothing has to be installed. |
+| **`python3` 3.9+** | [`static/`](static/) | Required for catalog and RouterOS evidence validation. |
 | **`python3` with PyYAML** | [`static/`](static/), optionally | Only for the `.winget` configuration shape check, which prints a `warn` and skips itself when either is missing. |
 | **`ruff`** | [`python/`](python/), optionally | Lints the repository if installed; the suite says it skipped the lint if not. |
 | **The pinned linters** | [`lint/`](lint/), each optionally | ShellCheck, actionlint and Hadolint at the versions in `.github/ci-tool-checksums.env`; yamllint, PSScriptAnalyzer and markdownlint-cli2 at the versions in `ci.yml`. A missing or differently-versioned tool is a named skip, never a pass; `LINT_FETCH=1` downloads the three release binaries and verifies them against the recorded digests, `LINT_ALLOW_UNPINNED=1` runs whatever version is on PATH with a warning. A run in which no linter ran fails. **No network unless `LINT_FETCH=1`.** |
@@ -38,7 +39,7 @@ The suites that run are called through the aggregator at the repository root,
 so this is the same command CI uses:
 
 ```bash
-./run-tests.sh static      # repository-wide conventions: bash + git, no Docker
+./run-tests.sh static      # repository-wide conventions: bash + git + python3, no Docker
 ./run-tests.sh python      # the Python helpers' unit tests, on the host python3
 ./run-tests.sh lint        # what CI's Lint job runs, with CI's pins; skips name the missing tool
 ./run-tests.sh --list      # every suite, its package directory and what it needs
