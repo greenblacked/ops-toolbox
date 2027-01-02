@@ -20,7 +20,8 @@ which deploys production. After a release, merge `master` back into `dev`.
 | `gh workflow run docs.yml --ref vX.Y.Z` (or the REST API) | The same production deploy, to promote or redeploy a release by hand. | <https://ops.szolotov.com> | `production` |
 
 "Touching the site" means `docs/`, `mkdocs.yml`, `overrides/`, `worker/`, `ROADMAP.md`,
-`CHANGELOG.md`, `docs.yml` itself or `.github/scripts/stage-stale.sh`.
+`CHANGELOG.md`, `docs.yml` itself, `.github/scripts/stage-stale.sh`,
+`mikrotik/tests/evidence/` or `mikrotik/tests/routeros-version.env`.
 
 Every build writes `site/version.txt` holding the commit SHA. After a deploy
 the workflow fetches `version.txt` from the live address and waits until it
