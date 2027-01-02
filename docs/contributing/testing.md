@@ -22,7 +22,7 @@ platforms present on your machine.
 | `k8s` | Bash only | Script contracts with stubbed `kubectl`; `K8S_IMAGE_SMOKE=1` builds the image. |
 | `dotfiles` | Bash and git | The installer against a scratch home directory. |
 | `python` | Host `python3` | Standard library `unittest`, plus `ruff` if installed. |
-| `static` | Bash, git, perl and jq | Repo-wide conventions, pin age, doc citations, tool attribution in tracked files. No network. |
+| `static` | Bash, git, perl, jq and Python 3.9+ | Repo-wide conventions, pin age, doc citations, catalog and evidence validation, tool attribution in tracked files. No network. |
 | `lint` | Pinned linters | The linters CI's Lint job runs. `LINT_FETCH=1` downloads pinned binaries. |
 | `windows` | `pwsh` | PowerShell contract checks; skipped without `pwsh`. |
 | `mikrotik` | Docker, QEMU | Boots RouterOS CHR 7.25.3 and runs every `.lua` over the API. Not in the default selection. |

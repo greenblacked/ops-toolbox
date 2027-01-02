@@ -21,3 +21,25 @@ and put the marker in the page.
 
 The `pymdownx.snippets` extension is deliberately not enabled: it can embed
 any file the build runner can read, which would bypass this allowlist.
+
+## Script catalog and RouterOS evidence
+
+`script_catalog.py` replaces the catalog and evidence markers during the
+MkDocs build. `script-catalog.json` contains the platform, task, purpose,
+prerequisites, reads, mutations, preview limits and rollback for each listed
+script. Update it when adding, moving or removing a script. Paths are checked
+against the repository at build time and by the static test suite. The catalog
+is never needed to run a standalone script.
+
+The pinned candidate snapshot is read from
+`mikrotik/tests/evidence/<version>.json`. A comparison requires a reviewed
+directory at `mikrotik/tests/evidence/comparisons/<version>/` containing
+`comparison.json`, `baseline.json`, `candidate.json`, `upgrade.json` and
+`review.json`. The review file has schema 1, the candidate `version`, and a
+`sha256` object mapping the four JSON filenames to their SHA-256 digests.
+Only commit reviewed, sanitized comparison artifacts. Do not commit logs,
+environment descriptions, router exports or credentials. The renderer publishes
+only bounded counts, versions, hashes and fixed status values. It checks the
+candidate against the pin and binds both runs to the same clean tested commit.
+Missing, malformed or mismatched artifacts render NOT TESTED. A reviewed
+artifact is a historical CHR observation, and cannot verify physical hardware.

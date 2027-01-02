@@ -61,7 +61,10 @@ for f in "${docs[@]}"; do
   while IFS= read -r target; do
     [[ -n "$target" ]] || continue
     case "$target" in http://*|https://*|mailto:*|'#'*) continue ;; esac
+    # URI queries select a view of a resource, not a different filename.
+    # A query-only link refers to the current document.
     path="${target%%#*}"
+    path="${path%%\?*}"
     [[ -n "$path" ]] || continue
     if [[ ! -e "$(dirname "$f")/$path" ]]; then
       err "$f links to $path, which does not exist"

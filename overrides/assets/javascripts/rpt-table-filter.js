@@ -4,13 +4,20 @@
    MIN_ROWS body rows gets a labelled search box above it. Typing narrows the
    rows: a row stays when every whitespace-separated term of the query is a
    substring of its text, case-insensitively, so "linux doctor" or "dry run"
-   work. Rows are only given the hidden attribute, never removed, so the
-   browser's find, copy and print still see them (print shows every row).
+   work. In a table with a Task or Platform column, a "task:report" or
+   "platform:linux" term must instead equal that column's cell. Rows are
+   only given the hidden attribute, never removed, so the browser's find,
+   copy and print still see them (print shows every row).
 
    A ?filter=terms query parameter pre-fills the box, so another page can
-   link to a filtered view. The query text comes from the address bar, so it
-   is treated as untrusted: the DOM is built with createElement and
-   textContent only, and the address is never written back.
+   link to a filtered view. A link to the current page with that parameter
+   filters in place and adds a history entry; so does a link to the page
+   without it while the address has one, which shows every row again. Back
+   and forward restore the filter. Such a click is handled before Material's
+   instant navigation, which does not reload a page when only the query
+   changes. The query text comes from the address bar, so it is treated as
+   untrusted: the DOM is built with createElement and textContent only, and
+   typing never changes the address.
 
    ES5 on purpose (old iOS Safari and Android WebViews): no let/const, arrow
    functions or URLSearchParams; Element.closest is feature-detected. No
@@ -32,6 +39,8 @@
 
   var MIN_ROWS = 15;
   var MAX_QUERY = 100;
+  /* Column headers a "name:value" term can address. */
+  var FIELDS = ["task", "platform"];
 
   /* Lowercase, with every run of whitespace collapsed to one space. */
   function normalize(text) {
@@ -50,12 +59,20 @@
   }
 
   /* True when every term of the query occurs in the row text. An empty
-     query matches every row. */
-  function matches(rowText, query) {
+     query matches every row. cells optionally maps a column name to that
+     cell's normalized text; a "name:value" term for such a column must equal
+     it. */
+  function matches(rowText, query, cells) {
     var wanted = terms(query);
     var hay = normalize(rowText);
     for (var i = 0; i < wanted.length; i++) {
-      if (hay.indexOf(wanted[i]) === -1) {
+      var colon = wanted[i].indexOf(":");
+      var name = wanted[i].slice(0, colon > 0 ? colon : 0);
+      if (cells && Object.prototype.hasOwnProperty.call(cells, name)) {
+        if (cells[name] !== wanted[i].slice(colon + 1)) {
+          return false;
+        }
+      } else if (hay.indexOf(wanted[i]) === -1) {
         return false;
       }
     }
@@ -120,6 +137,9 @@
       return;
     }
     var counter = 0;
+    /* The page last scanned and the filter its address held. */
+    var page = "";
+    var urlQuery = "";
 
     function enhance(table, initial) {
       if (table.getAttribute("data-rpt-filter") !== null) {
@@ -159,15 +179,25 @@
       anchor.parentNode.insertBefore(box, anchor);
 
       var rows = body.rows;
+      var head = table.tHead && table.tHead.rows[0];
       var texts = [];
+      var cells = [];
       for (var i = 0; i < rows.length; i++) {
         texts.push(normalize(rows[i].textContent));
+        var named = {};
+        for (var c = 0; head && c < head.cells.length; c++) {
+          var name = normalize(head.cells[c].textContent);
+          if (FIELDS.indexOf(name) !== -1 && rows[i].cells[c]) {
+            named[name] = normalize(rows[i].cells[c].textContent);
+          }
+        }
+        cells.push(named);
       }
 
       function apply() {
         var shown = 0;
         for (var j = 0; j < rows.length; j++) {
-          var keep = matches(texts[j], input.value);
+          var keep = matches(texts[j], input.value, cells[j]);
           rows[j].hidden = !keep;
           if (keep) {
             shown += 1;
@@ -185,18 +215,100 @@
           event.preventDefault();
         }
       });
-      if (initial) {
-        input.value = initial;
+      table.rptSetFilter = function (query) {
+        input.value = query;
         apply();
+      };
+      if (initial) {
+        table.rptSetFilter(initial);
+      }
+    }
+
+    function filterTables(query) {
+      var tables = doc.querySelectorAll("table[data-rpt-filter]");
+      for (var i = 0; i < tables.length; i++) {
+        if (tables[i].rptSetFilter) {
+          tables[i].rptSetFilter(query);
+        }
+      }
+    }
+
+    /* Material closes the drawer and the search when it follows a link; a
+       click kept from it has to do the same. */
+    function closeOverlays() {
+      var ids = ["__drawer", "__search"];
+      for (var i = 0; i < ids.length; i++) {
+        var toggle = doc.getElementById(ids[i]);
+        if (toggle && toggle.checked) {
+          toggle.click();
+        }
+      }
+    }
+
+    /* A click, or Enter, on a link to the page being read, when that link or
+       the current address carries a filter. */
+    function onClick(event) {
+      var target = event.target;
+      if (event.defaultPrevented || !target || target.nodeType !== 1) {
+        return;
+      }
+      var link = closest(target, "a[href]");
+      var here = win.location;
+      if (!link || link.protocol !== here.protocol || link.host !== here.host ||
+          link.pathname !== here.pathname || link.hash ||
+          !(readQuery(link.search) || readQuery(here.search)) ||
+          !doc.querySelector("table[data-rpt-filter]")) {
+        return;
+      }
+      /* Material listens on the body and would take over the click. Stopping
+         it here leaves modified clicks to the browser. */
+      event.stopPropagation();
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey ||
+          event.altKey || link.target || !win.history || !win.history.pushState) {
+        return;
+      }
+      event.preventDefault();
+      if (link.search === here.search) {
+        win.history.replaceState(win.history.state, "", link.href);
+      } else {
+        win.history.pushState(null, "", link.href);
+      }
+      urlQuery = readQuery(link.search);
+      filterTables(urlQuery);
+      closeOverlays();
+      /* Following the page's own link goes to the top, as navigation does. */
+      if (!urlQuery) {
+        win.scrollTo(0, 0);
+      }
+    }
+
+    /* Back and forward. Only a changed filter is applied, so moving between
+       anchors keeps what the reader typed. */
+    function onPopState() {
+      if (win.location.pathname !== page) {
+        return;
+      }
+      var query = readQuery(win.location.search);
+      if (query !== urlQuery) {
+        urlQuery = query;
+        filterTables(query);
       }
     }
 
     function scan() {
       var initial = readQuery(win.location ? win.location.search : "");
+      page = win.location ? win.location.pathname : "";
+      urlQuery = initial;
       var tables = doc.querySelectorAll(".md-typeset table:not([class])");
       for (var i = 0; i < tables.length; i++) {
         enhance(tables[i], initial);
       }
+    }
+
+    if (win.location && typeof doc.addEventListener === "function" &&
+        typeof win.addEventListener === "function") {
+      doc.addEventListener("click", onClick, true);
+      win.addEventListener("popstate", onPopState);
     }
 
     /* Material's document$ emits on the first load and after every instant

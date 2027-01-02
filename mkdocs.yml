@@ -28,6 +28,7 @@ exclude_docs: |
 
 hooks:
   - docs/hooks/repo_files.py
+  - docs/hooks/script_catalog.py
 
 theme:
   name: material
@@ -160,6 +161,7 @@ nav:
       - Dotfiles: platforms/dotfiles.md
   - Scripts:
       - Overview: scripts/index.md
+      - Details: scripts/details.md
   - Runbooks:
       - Overview: runbooks/index.md
       - Linux low on disk: runbooks/linux-low-disk.md

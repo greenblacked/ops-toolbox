@@ -87,7 +87,7 @@ suite_blurb() {
     k8s)      printf '%s\n' "k8s-toolbox script contracts (bash only; K8S_IMAGE_SMOKE=1 builds the image)" ;;
     dotfiles) printf '%s\n' "Tool configs + installer   (bash only; parsers used when present)" ;;
     python)   printf '%s\n' "Python libs: ruff + pytest (host python3, no Docker)" ;;
-    static)   printf '%s\n' "Repo-wide conventions     (bash + git only, no Docker)" ;;
+    static)   printf '%s\n' "Repo-wide conventions     (bash + git + python3, no Docker)" ;;
     lint)     printf '%s\n' "The linters CI's Lint job runs (pinned tools when present; LINT_FETCH=1 fetches them)" ;;
     windows)  printf '%s\n' "PowerShell contract checks (pwsh, no Docker; skipped without it)" ;;
     mikrotik) printf '%s\n' "RouterOS CHR integration  (Docker + QEMU, minutes — not in default)" ;;

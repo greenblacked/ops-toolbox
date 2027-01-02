@@ -250,7 +250,8 @@ faint grid behind the hero appears in browsers that support `:has()`.
 
 Long tables need nothing from the author. Any Markdown table with 15 or more
 body rows gets a "Filter rows" box: a row stays visible when it contains
-every word typed, in any case and order. A link can open the page already
+every word typed, in any case and order. A `task:` or `platform:` term must
+equal the cell of the Task or Platform column, in a table that has one. A link can open the page already
 filtered with a `filter` query parameter, `scripts/?filter=linux+doctor`
 for example. Filtered rows are hidden, not removed, so a printout shows
 them all.
