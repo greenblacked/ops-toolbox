@@ -115,7 +115,8 @@ with its own tests, invoked as a subprocess by absolute path. Not
 - Do not auto-install macOS or RouterOS updates.
 - Do not split `.github/workflows/ci.yml` because it is long. It already
   derives its suite matrix from `run-tests.sh --list`, so a new suite gets a
-  job without the workflow being edited.
+  job without the workflow being edited (only the gate's inventory in
+  `.github/scripts/required-ci.py` needs its name).
 - Do not grow `.claude/hooks/` in this repository unless the hook is doing
   something CI cannot. The exception in `.gitignore` is already special
   casing, and a hook that CI could run instead is a check nobody else gets.

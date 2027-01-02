@@ -435,7 +435,9 @@ the workflow. The exceptions are named in the workflow: `python` and `static`
 have jobs of their own, `mikrotik` runs in its own workflow, and `lint` *is*
 the `Lint` job — that job installs the pinned linters and then runs
 `./run-tests.sh lint`, so the local suite and CI are one command, not two
-copies of seven invocations.
+copies of seven invocations. The `Required CI` gate keeps its own explicit
+inventory of the matrix jobs, so also add a new suite to `MATRIX` in
+`.github/scripts/required-ci.py`; a python test compares the two.
 
 The Docker suites mount the repository **read-only** at `/repo`, so all scratch
 state goes under `/tmp` via `mktemp -d`. Test bodies are hand-rolled harnesses —
@@ -677,8 +679,9 @@ python3 -m venv .venv
 To bump a version, see
 [docs/contributing/development.md](docs/contributing/development.md).
 Run `.venv/bin/mkdocs build --strict` before opening a pull request that
-touches `docs/`; the Docs site workflow runs it, plus a wrangler dry-run, on
-every pull request that touches the site. A push to `dev` that touches the site uploads the built site as the
+touches `docs/`; the Docs site workflow runs it, plus a wrangler dry-run and a
+browser smoke test of the built site, on every pull request that touches the
+site. A push to `dev` that touches the site uploads the built site as the
 `site-preview` artifact, a push to `master` (the merged `dev` pull request)
 updates <https://stage.ops.szolotov.com>; production, <https://ops.szolotov.com>,
 deploys only when a release is cut (prepare it with Release prepare, merge its
@@ -729,9 +732,9 @@ an issue.
       each release with its [`CHANGELOG.md`](CHANGELOG.md) section as the notes.
 - [ ] **Branch protection on `master`.** Require the CI checks that already run,
       so the gates in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) are
-      binding rather than advisory. Note the constraint recorded there: jobs are
-      never skipped at the job level, precisely so a required check always
-      reports.
+      binding rather than advisory. The `Required CI` aggregate checks that
+      selected jobs ran and that unselected jobs skipped intentionally. The
+      historical `Test / conventions` check also requires aggregate success.
 - [ ] **The `dev` branch.** Create it from `master` once the branch flow
       lands, protect it like `master` (required CI checks, pull requests only),
       and keep `master` as the default branch. Merge `master` back into `dev`

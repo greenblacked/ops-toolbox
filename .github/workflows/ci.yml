@@ -102,14 +102,10 @@ env:
 jobs:
   # Which parts of the repository a change actually touches.
   #
-  # Every output below is consumed by a *step-level* `if`, never a job-level
-  # one. That is deliberate: a job skipped at the job level reports "skipped"
-  # rather than "success", and a required status check that never reports leaves
-  # a pull request unmergeable forever. Skipping at the step level keeps every
-  # job name reporting green with no branch-protection changes needed, at the
-  # cost of ~20s of runner start-up for a job with nothing to do. The saving
-  # this buys is the part that matters: a README-only change no longer builds
-  # and boots the Docker suites.
+  # Matrix jobs retain their historical names and use step-level filters.
+  # Native and Python jobs can skip at job level. Required CI checks the
+  # selection and results, including intentional skips, before the legacy
+  # conventions check reports success.
   changes:
     name: Detect changes
     runs-on: ubuntu-24.04
@@ -125,7 +121,9 @@ jobs:
       manifests: ${{ steps.filter.outputs.manifests }}
       compose: ${{ steps.filter.outputs.compose }}
       # The Test / <suite> matrix, built from `run-tests.sh --list` below so
-      # a suite added to the aggregator gets its job without an edit here.
+      # a suite added to the aggregator gets its job without an edit here. The
+      # Required CI gate keeps its own inventory of these jobs, MATRIX in
+      # .github/scripts/required-ci.py, which does need the new suite.
       matrix: ${{ steps.filter.outputs.matrix }}
       # The two native jobs are not matrix entries and read their suite's
       # verdict directly.
@@ -166,16 +164,18 @@ jobs:
           case "$GITHUB_EVENT_NAME" in
             pull_request)
               if [ -n "$BASE_SHA" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-                files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
-                full=0
+                if files="$(git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA")"; then
+                  full=0
+                fi
               fi
               ;;
             push)
               zero=0000000000000000000000000000000000000000
               if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "$zero" ] &&
                  git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-                files="$(git diff --name-only "$BEFORE_SHA" "$HEAD_SHA")"
-                full=0
+                if files="$(git diff --no-renames --name-only "$BEFORE_SHA" "$HEAD_SHA")"; then
+                  full=0
+                fi
               fi
               ;;
           esac
@@ -244,7 +244,13 @@ jobs:
           # used GNU-only `find -printf` with no fallback, so on macOS its
           # "a dry run writes nothing" section compared "" to "" and passed for
           # every script it checked.
-          emit native_macos  '^(macos-initial-setup/|test-env/|k8s-toolbox/|dotfiles/|run-tests\.sh$)'
+          native=false
+          if [ "$full" -eq 1 ] || printf '%s\n' "$files" | grep -Eq '^(macos-initial-setup/|k8s-toolbox/|dotfiles/|run-tests\.sh$)' ||
+             printf '%s\n' "$files" | grep '^test-env/' | grep -Ev '^test-env/docs-browser/' >/dev/null; then
+            native=true
+          fi
+          printf 'native_macos=%s\n' "$native" >> "$GITHUB_OUTPUT"
+          printf '  %-14s %s\n' native_macos "$native"
 
           # CONTRIBUTING.md requires git/, macos-initial-setup/ and linux/ to
           # run under the Bash 3.2 that /bin/bash still is on every Mac;
@@ -268,7 +274,9 @@ jobs:
           # package. The same loop builds the Test / <suite> matrix, so the
           # workflow has no per-suite lines to forget when one is added -
           # the dotfiles suite arrived with four hand edits to this file and
-          # its summary row was the one that got missed.
+          # its summary row was the one that got missed. The one second edit a
+          # new suite needs is outside this file: MATRIX in
+          # .github/scripts/required-ci.py, which fails Required CI until then.
           #
           # Four suites are not matrix entries: python and static have jobs
           # of their own (static runs on every change), mikrotik boots a
@@ -783,6 +791,11 @@ jobs:
   macos-native:
     name: Test / macos native
     needs: changes
+    if: needs.changes.outputs.native_macos == 'true' || needs.changes.outputs.bash32 == 'true'
+    outputs:
+      bash32: ${{ steps.bash32.outcome }}
+      contracts: ${{ steps.native_contracts.outcome }}
+      suites: ${{ steps.native_suites.outcome }}
     runs-on: macos-15
     # 30 minutes, about twice the run it has to fit. Measured on dev run
     # 39866799041: the contracts step took 5m27s and the no-Docker suites
@@ -811,6 +824,7 @@ jobs:
       # either: the suite's own `bash -n` loop resolved through PATH for exactly
       # this reason and passed a file 3.2 refuses.
       - name: Parse with Apple Bash 3.2
+        id: bash32
         if: needs.changes.outputs.bash32 == 'true'
         shell: bash
         run: |
@@ -916,6 +930,7 @@ jobs:
           /usr/bin/python3 -B -m unittest discover -s test-env/python/tests -p 'test_native_stay_fresh.py' -v
 
       - name: Run contracts with Apple Bash
+        id: native_contracts
         if: needs.changes.outputs.native_macos == 'true'
         shell: bash
         run: |
@@ -940,19 +955,23 @@ jobs:
       # Test / dotfiles are all ubuntu-24.04, where GNU find, sed and stat
       # hide every portability defect these suites contain.
       - name: Run the no-Docker suites with Apple Bash
+        id: native_suites
         if: needs.changes.outputs.native_macos == 'true'
         shell: bash
         run: |
           set -uo pipefail
           log="$RUNNER_TEMP/macos-native-suites.log"
           set +e
-          ./run-tests.sh static k8s dotfiles 2>&1 | tee "$log"
+          ./run-tests.sh --summary-file "$RUNNER_TEMP/macos.json" static k8s dotfiles 2>&1 | tee "$log"
           rc=${PIPESTATUS[0]}
           set -e
           {
             printf '### No-Docker suites on BSD userland\n\n'
             printf '```text\n%s\n```\n' "$(tail -n 25 "$log")"
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" -eq 0 ]; then
+            python3 .github/scripts/required-ci.py summary "$RUNNER_TEMP/macos.json" static k8s dotfiles || exit 1
+          fi
           exit "$rc"
 
       - name: Report skip
@@ -962,6 +981,9 @@ jobs:
   windows-native:
     name: Test / windows native
     needs: changes
+    if: needs.changes.outputs.suite_windows == 'true'
+    outputs:
+      suites: ${{ steps.windows_suites.outcome }}
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -989,9 +1011,13 @@ jobs:
           pwsh --version
 
       - name: Run contracts on Windows
+        id: windows_suites
         if: needs.changes.outputs.suite_windows == 'true'
         shell: bash
-        run: ./run-tests.sh windows
+        run: |
+          set -euo pipefail
+          ./run-tests.sh --summary-file "$RUNNER_TEMP/windows.json" windows
+          python .github/scripts/required-ci.py summary "$RUNNER_TEMP/windows.json" windows
 
       - name: Summarise
         if: always()
@@ -1048,6 +1074,7 @@ jobs:
           pwsh --version
 
       - name: Run suite
+        id: run_suite
         if: matrix.changed == 'true'
         shell: bash
         env:
@@ -1061,7 +1088,7 @@ jobs:
           # `shell: bash` runs with -e, which would abort the step on a failing
           # suite before the summary is written. Take the exit code by hand.
           set +e
-          ./run-tests.sh "$SUITE" 2>&1 | tee "$log"
+          ./run-tests.sh --summary-file "$RUNNER_TEMP/suite.json" "$SUITE" 2>&1 | tee "$log"
           rc=${PIPESTATUS[0]}
           set -e
           # run-tests.sh already prints a pass/fail/skip matrix; lift it into
@@ -1072,6 +1099,9 @@ jobs:
             printf '### `run-tests.sh %s`\n\n' "$SUITE"
             printf '```text\n%s\n```\n\n' "$summary"
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" -eq 0 ]; then
+            python3 .github/scripts/required-ci.py summary "$RUNNER_TEMP/suite.json" "$SUITE" || exit 1
+          fi
           exit "$rc"
 
       - name: Report skip
@@ -1083,9 +1113,40 @@ jobs:
           printf '### `run-tests.sh %s`\n\nSkipped — nothing in this change touches it.\n' \
             "$SUITE" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Record matrix execution
+        if: always()
+        shell: bash
+        env:
+          CHECK_NAME: ${{ matrix.check_name }}
+          SUITE: ${{ matrix.suite }}
+          DISTRO: ${{ matrix.linux_distro }}
+          SELECTED: ${{ matrix.changed }}
+          OUTCOME: ${{ steps.run_suite.outcome }}
+        run: |
+          set -euo pipefail
+          jq -n --arg name "$CHECK_NAME" --arg suite "$SUITE" --arg distro "$DISTRO" \
+            --arg selected "$SELECTED" --arg outcome "$OUTCOME" \
+            '{check_name:$name,suite:$suite,linux_distro:$distro,changed:$selected,outcome:$outcome}' \
+            > "$RUNNER_TEMP/matrix-$SUITE-$DISTRO.json"
+
+      - name: Upload matrix execution
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: required-matrix-${{ matrix.suite }}-${{ matrix.linux_distro }}
+          path: ${{ runner.temp }}/matrix-${{ matrix.suite }}-${{ matrix.linux_distro }}.json
+          if-no-files-found: error
+          # GitHub allows re-running failed jobs for 30 days, and the gate
+          # needs the records of the legs that are not run again.
+          retention-days: 30
+          overwrite: true
+
   python:
     name: Test / python helpers
     needs: changes
+    if: needs.changes.outputs.python == 'true'
+    outputs:
+      suites: ${{ steps.python_suites.outcome }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1144,13 +1205,14 @@ jobs:
         run: sudo "$(command -v python)" -B -m unittest discover -s test-env/python/tests -p 'test_system_logs.py' -v
 
       - name: Run python suite
+        id: python_suites
         if: needs.changes.outputs.python == 'true'
         shell: bash
         run: |
           set -uo pipefail
           log="$RUNNER_TEMP/python.log"
           set +e
-          ./run-tests.sh python 2>&1 | tee "$log"
+          ./run-tests.sh --summary-file "$RUNNER_TEMP/python.json" python 2>&1 | tee "$log"
           rc=${PIPESTATUS[0]}
           set -e
           summary="$(awk '/^=== summary ===$/{p=1} p' "$log")"
@@ -1159,6 +1221,9 @@ jobs:
             printf '### `run-tests.sh python`\n\n'
             printf '```text\n%s\n```\n\n' "$summary"
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" -eq 0 ]; then
+            python3 .github/scripts/required-ci.py summary "$RUNNER_TEMP/python.json" python || exit 1
+          fi
           exit "$rc"
 
       - name: Report skip
@@ -1177,7 +1242,7 @@ jobs:
   # a new file extension, a mode change or a renamed script can break it without
   # touching anything the filters above would notice — and it costs seconds.
   static:
-    name: Test / conventions
+    name: Conventions execution
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1192,7 +1257,7 @@ jobs:
           set -uo pipefail
           log="$RUNNER_TEMP/static.log"
           set +e
-          ./run-tests.sh static 2>&1 | tee "$log"
+          ./run-tests.sh --summary-file "$RUNNER_TEMP/static.json" static 2>&1 | tee "$log"
           rc=${PIPESTATUS[0]}
           set -e
           summary="$(awk '/^=== summary ===$/{p=1} p' "$log")"
@@ -1201,4 +1266,49 @@ jobs:
             printf '### `run-tests.sh static`\n\n'
             printf '```text\n%s\n```\n\n' "$summary"
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" -eq 0 ]; then
+            python3 .github/scripts/required-ci.py summary "$RUNNER_TEMP/static.json" static || exit 1
+          fi
           exit "$rc"
+
+  required:
+    name: Required CI
+    if: always()
+    needs: [changes, lint, validate, test, python, static, macos-native, windows-native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download matrix execution records
+        id: download_matrix
+        if: always()
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: required-matrix-*
+          path: ${{ runner.temp }}/required-matrix
+          merge-multiple: false
+      - name: Verify required results
+        if: always()
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          DOWNLOAD_OUTCOME: ${{ steps.download_matrix.outcome }}
+        run: python3 .github/scripts/required-ci.py gate "$RUNNER_TEMP/required-matrix"
+      - name: Test gate failure cases
+        run: python3 -m unittest discover -s test-env/python/tests -p 'test_required_ci.py' -v
+
+  conventions-required:
+    # Existing branch rules require this name. Keep it binding until the
+    # repository rules are migrated to Required CI after a successful run.
+    name: Test / conventions
+    if: always()
+    needs: required
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require aggregate success
+        env:
+          RESULT: ${{ needs.required.result }}
+        run: test "$RESULT" = success
