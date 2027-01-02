@@ -146,6 +146,27 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "regression")
         self.assertEqual(result["archives"], {"baseline": self.digest, "candidate": "c" * 64})
 
+    def test_all_failing_candidate_is_reported_as_regression(self):
+        self.comparison()
+        path = self.folder / "candidate.json"
+        candidate = json.loads(path.read_text(encoding="utf-8"))
+        candidate["tests"][0]["outcome"] = "failed"
+        candidate["suiteExitCode"] = 1
+        write_json(path, candidate)
+        path = self.folder / "comparison.json"
+        comparison = json.loads(path.read_text(encoding="utf-8"))
+        comparison["verdict"] = "regression"
+        write_json(path, comparison)
+        self.review()
+        result = catalog.comparison_snapshot(self.root, self.version, self.digest)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["verdict"], "regression")
+        self.assertEqual(result["candidate"][1]["passed"], 0)
+        self.assertEqual(result["candidate"][1]["failed"], 1)
+        report = catalog.evidence_report(self.root, date(2026, 12, 15))
+        self.assertIn("| Comparison | regression, upgrade passed |", report)
+        self.assertIn("1 failed", report)
+
     def test_zero_coverage_and_incomplete_upgrade_are_not_tested(self):
         self.comparison()
         for role in ("baseline", "candidate"):

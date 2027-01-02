@@ -199,7 +199,9 @@ def comparison_snapshot(root, version, digest):
                 outcomes[identity] = outcome
                 tally[outcome] += 1
             expected_exit = int(bool(tally["failed"] or tally["xpassed"]))
-            if (not tally["passed"] or type(side.get("suiteExitCode")) is not int or
+            # An executed all-failing suite is evidence; all-skipped is not.
+            if (not (tally["passed"] or tally["failed"] or tally["xpassed"]) or
+                    type(side.get("suiteExitCode")) is not int or
                     side["suiteExitCode"] != expected_exit):
                 return None
             outcomes_by_side.append(outcomes)
