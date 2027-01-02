@@ -101,6 +101,25 @@ updates:
         patterns:
           - '*'
 
+  # The documentation site's browser smoke test: playwright, pinned exactly in
+  # test-env/docs-browser/package.json, which also fixes the browser builds
+  # docs.yml downloads. The window of the entry above: the same workflow, and
+  # the job that installs it runs `playwright install` as root.
+  - package-ecosystem: npm
+    directory: /test-env/docs-browser
+    target-branch: dev
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 14
+    commit-message:
+      prefix: deps
+    groups:
+      docs-browser:
+        patterns:
+          - '*'
+
   # Dependabot recognises the pip-compile pair (requirements.in plus the
   # generated requirements.txt) in this directory: it bumps the pin in the
   # .in file and regenerates the hash-locked .txt, so a pull request touches
