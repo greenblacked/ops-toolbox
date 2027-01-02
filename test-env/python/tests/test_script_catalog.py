@@ -115,6 +115,55 @@ class EvidenceTests(unittest.TestCase):
         write_json(self.folder / "review.json",
                    {"schema": 1, "version": self.version, "sha256": hashes})
 
+    def transition(self, before, after, category=None):
+        """The snapshot of a forged "compatible" review with one changed test."""
+        self.comparison()
+        for role, outcome in (("baseline", before), ("candidate", after)):
+            path = self.folder / (role + ".json")
+            side = json.loads(path.read_text(encoding="utf-8"))
+            test = {"id": "test_two", "outcome": outcome}
+            if outcome == "skipped" and category is not None:
+                test["skipCategory"] = category
+            side["tests"].append(test)
+            side["suiteExitCode"] = int(outcome in ("failed", "xpassed"))
+            write_json(path, side)
+        self.review()
+        return catalog.comparison_snapshot(self.root, self.version, self.digest)
+
+    def test_compatible_accepts_the_comparators_skip_transitions(self):
+        for before, after, category in (
+            ("passed", "skipped", "no-newer-release"),
+            ("skipped", "passed", "other"),
+            ("skipped", "xfailed", "other"),
+            ("xfailed", "skipped", "other"),
+            ("skipped", "skipped", "other"),
+            ("skipped", "skipped", None),
+        ):
+            with self.subTest(before=before, after=after, category=category):
+                result = self.transition(before, after, category)
+                self.assertIsNotNone(result)
+                self.assertEqual(result["verdict"], "compatible")
+
+    def test_compatible_refuses_lost_coverage_failures_and_changes(self):
+        for before, after, category in (
+            ("passed", "skipped", "other"),
+            ("passed", "skipped", None),
+            ("passed", "skipped", "unknown"),
+            ("passed", "skipped", ["no-newer-release"]),
+            ("passed", "failed", None),
+            ("skipped", "failed", "other"),
+            ("skipped", "xpassed", "other"),
+            ("failed", "skipped", "no-newer-release"),
+            ("xpassed", "skipped", "no-newer-release"),
+            ("failed", "failed", None),
+            ("passed", "xfailed", None),
+            ("xfailed", "passed", None),
+        ):
+            with self.subTest(before=before, after=after, category=category):
+                self.assertIsNone(self.transition(before, after, category))
+                self.assertIn("| Comparison | **NOT TESTED** |",
+                              catalog.evidence_report(self.root, date(2026, 12, 15)))
+
     def test_checked_in_candidate_is_not_a_comparison(self):
         snapshot = catalog.candidate_snapshot(
             ROOT, "7.25.3", "aa13e8edd7d6f3d0b3688f920dced84e0f0b6bca2d58c9167870f5c9093692f8"

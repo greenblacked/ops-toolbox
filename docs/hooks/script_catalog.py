@@ -133,6 +133,23 @@ def version_key(version):
     return tuple(parts + [0] * (3 - len(parts)))
 
 
+def compatible_outcome(before, after, skip_category):
+    """One test's allowed change under a compatible verdict.
+
+    Mirrors compare_records() in mikrotik/tests/chr_comparison.py: nothing
+    fails on either side, and an outcome may only differ when one side is a
+    skip. A test that passed may be skipped only because the release has
+    nothing newer to offer.
+    """
+    if before in ("failed", "xpassed") or after in ("failed", "xpassed"):
+        return False
+    if before == after:
+        return True
+    if before == "passed" and after == "skipped":
+        return skip_category == "no-newer-release"
+    return "skipped" in (before, after)
+
+
 def comparison_snapshot(root, version, digest):
     """Only consume reviewed, hash-bound artifacts for the pinned candidate.
 
@@ -172,6 +189,7 @@ def comparison_snapshot(root, version, digest):
             return None
         counts = []
         outcomes_by_side = []
+        skips_by_side = []
         dates = []
         image = comparison.get("testerImageId")
         if not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
@@ -190,6 +208,7 @@ def comparison_snapshot(root, version, digest):
             tally = dict.fromkeys(OUTCOMES, 0)
             ids = set()
             outcomes = {}
+            skips = {}
             for test in tests:
                 identity, outcome = test["id"], test["outcome"]
                 if (not isinstance(identity, str) or not identity or identity in ids or
@@ -198,6 +217,11 @@ def comparison_snapshot(root, version, digest):
                 ids.add(identity)
                 outcomes[identity] = outcome
                 tally[outcome] += 1
+                if outcome == "skipped":
+                    # As the comparator reads it: only the exact category
+                    # excuses a skip, anything else or nothing is "other".
+                    expected = test.get("skipCategory") == "no-newer-release"
+                    skips[identity] = "no-newer-release" if expected else "other"
             expected_exit = int(bool(tally["failed"] or tally["xpassed"]))
             # An executed all-failing suite is evidence; all-skipped is not.
             if (not (tally["passed"] or tally["failed"] or tally["xpassed"]) or
@@ -205,6 +229,7 @@ def comparison_snapshot(root, version, digest):
                     side["suiteExitCode"] != expected_exit):
                 return None
             outcomes_by_side.append(outcomes)
+            skips_by_side.append(skips)
             counts.append((side["version"], tally, ids))
         if counts[0][2] != counts[1][2]:
             return None
@@ -236,8 +261,11 @@ def comparison_snapshot(root, version, digest):
         if verdict == "regression" and not (new_failure or upgrade["state"] == "failed"):
             return None
         if verdict == "compatible" and (
-            any(tally["failed"] or tally["xpassed"] for _, tally, _ in counts) or
-            outcomes_by_side[0] != outcomes_by_side[1] or
+            not all(
+                compatible_outcome(outcomes_by_side[0][identity], outcome,
+                                   skips_by_side[1].get(identity))
+                for identity, outcome in outcomes_by_side[1].items()
+            ) or
             upgrade["state"] not in ("passed", "not-applicable") or
             (upgrade["state"] == "not-applicable" and
              version_key(version) > version_key(counts[0][0])) or
