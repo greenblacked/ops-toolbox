@@ -10,10 +10,10 @@ can change the target. **Inspect** covers inspection and forecasts, which can st
 **Reference** covers configuration files. These labels describe the primary task. Some scripts
 have additional modes, documented in their details and platform guides.
 
-Quick filters for <a href="?filter=Report">reports</a>,
-<a href="?filter=Diagnose">diagnostics</a>,
-<a href="?filter=Recover">recovery</a> and
-<a href="?filter=Linux+Maintain">Linux maintenance</a> use the same table
+Quick filters for [reports](?filter=Report),
+[diagnostics](?filter=Diagnose),
+[recovery](?filter=Recover) and
+[Linux maintenance](?filter=Linux+Maintain) use the same table
 filter. See [Philosophy](../getting-started/philosophy.md) for the stages.
 
 !!! preview "Preview scope"
