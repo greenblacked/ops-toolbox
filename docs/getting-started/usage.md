@@ -75,7 +75,9 @@ link to a search that way.
 Long tables, such as the [script overview](../scripts/index.md), have a
 **Filter rows** box above them. Type words from the row you want, in any
 order (`linux doctor`, `dry run`, `read-only`), and only the rows that
-contain all of them stay; Escape clears the box. A link with `?filter=`
+contain all of them stay; Escape clears the box. In a table with a Task or
+Platform column, `task:report` or `platform:linux` keeps only the rows whose
+cell is exactly that. A link with `?filter=`
 opens a page with the table already filtered, for example
 <https://ops.szolotov.com/scripts/?filter=linux+doctor>. Filtered rows are
 only hidden, so printing the page still prints the whole table.

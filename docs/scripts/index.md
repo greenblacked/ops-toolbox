@@ -2,6 +2,7 @@
 
 Choose a task and platform, then inspect the script's details before running it.
 The filter searches the table by task, platform, purpose or preview flag.
+A `task:` or `platform:` term, such as `task:maintain`, matches that column exactly.
 Without JavaScript the full table remains available.
 
 **Report** and **Diagnose** inspect state. **Observe** can send notifications
@@ -10,10 +11,10 @@ can change the target. **Inspect** covers inspection and forecasts, which can st
 **Reference** covers configuration files. These labels describe the primary task. Some scripts
 have additional modes, documented in their details and platform guides.
 
-Quick filters for [reports](?filter=Report),
-[diagnostics](?filter=Diagnose),
-[recovery](?filter=Recover) and
-[Linux maintenance](?filter=Linux+Maintain) use the same table
+Quick filters for [reports](?filter=task:Report),
+[diagnostics](?filter=task:Diagnose),
+[recovery](?filter=task:Recover) and
+[Linux maintenance](?filter=platform:Linux+task:Maintain) use the same table
 filter. See [Philosophy](../getting-started/philosophy.md) for the stages.
 
 !!! preview "Preview scope"

@@ -296,6 +296,31 @@ class TableFilterTests(unittest.TestCase):
                 self.assertIs(self.call("m.matches('any row', %s)" % json.dumps(query)), True)
 
     @unittest.skipUnless(NODE, "node not installed")
+    def test_column_terms_match_the_cell_exactly(self) -> None:
+        row = "linux/report.sh Linux Maintain Writes a report."
+        cells = {"platform": "linux", "task": "maintain"}
+        cases = [
+            ("task:Maintain", True),
+            ("platform:Linux task:Maintain", True),
+            ("task:Report", False),
+            ("task:Maint", False),
+            ("report task:maintain", True),
+        ]
+        for query, expected in cases:
+            with self.subTest(query=query):
+                self.assertIs(self.call("m.matches(%s, %s, %s)" % (
+                    json.dumps(row), json.dumps(query), json.dumps(cells))), expected)
+        # Without that column the term is ordinary text.
+        self.assertIs(self.call("m.matches('run task:report here', 'task:report', {})"), True)
+
+    def test_quick_filters_name_a_column(self) -> None:
+        page = (REPO_ROOT / "docs/scripts/index.md").read_text(encoding="utf-8")
+        queries = re.findall(r"\]\(\?filter=([^)]*)\)", page)
+        self.assertEqual(queries, [
+            "task:Report", "task:Diagnose", "task:Recover", "platform:Linux+task:Maintain",
+        ])
+
+    @unittest.skipUnless(NODE, "node not installed")
     def test_count_label_singular_and_none(self) -> None:
         self.assertEqual(self.call("m.countLabel(12, 97, 'linux')"), "Showing 12 of 97 rows")
         self.assertEqual(self.call("m.countLabel(1, 97, 'linux')"), "Showing 1 of 97 rows")
