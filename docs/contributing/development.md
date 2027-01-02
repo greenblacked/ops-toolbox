@@ -286,5 +286,9 @@ GitHub Pages.)
 
 !!! tip "Last updated dates"
     The "last updated" date on each page comes from Git history. A shallow
-    clone has none, so the build falls back to the build date. The
-    CI workflow fetches full history for accurate dates.
+    clone and a page that is not committed yet have no reliable date, so
+    `mkdocs build --strict` fails on both. Run `git fetch --unshallow`, or
+    commit the page first. Without `--strict` the build only warns: pages in
+    a shallow clone can show a date that is too recent, and an uncommitted
+    page shows the build date. The CI workflow fetches full history for
+    accurate dates.

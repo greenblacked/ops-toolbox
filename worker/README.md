@@ -14,7 +14,7 @@ are in [Deployment](../docs/contributing/deployment.md).
 | `wellknown.js` | `robots.txt` and `/.well-known/security.txt`, built from constants and the request URL, for when the site has neither. No I/O; the clock is passed in. |
 | `cache.js` | The caching rules: `cacheControl(pathname)` returns the `Cache-Control` value for a path, or `null` for the default. No I/O. |
 | `wrangler.jsonc` | The Worker's configuration: name `ops-toolbox`, the `../site` assets directory, the `ops.szolotov.com` Custom Domain, `workers_dev` on and the `stage` Worker Preview's settings. |
-| `package.json` | Pins wrangler to one exact version. |
+| `package.json` | Pins wrangler to one exact version, and overrides its `ws` (see [Notes](#notes)). |
 | `package-lock.json` | The locked install, checked by `npm ci`. |
 
 ## Try it locally
@@ -109,3 +109,9 @@ last reviewed it.
 - Install with `--ignore-scripts`, and bump wrangler by editing
   `package.json` and `package-lock.json` together; Dependabot proposes it
   monthly.
+- The `ws` entry under `overrides` in `package.json` replaces the vulnerable
+  version that wrangler's `miniflare` pins exactly. Remove it once the
+  `miniflare` entry in `package-lock.json` asks for `ws` 8.23.4 or newer
+  itself. It does not reach the copy of `ws` compiled into wrangler's own
+  command-line tool, which `npm audit` does not see; only a wrangler release
+  can update that one.
