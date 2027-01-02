@@ -30,7 +30,9 @@ fi
 # derived from these four definitions rather than repeating the list. So is
 # CI: .github/workflows/ci.yml reads `--list` to decide which suites a change
 # touches and to build its Test / <suite> matrix, so a suite added here gets
-# its job without the workflow being edited.
+# its job without the workflow being edited. A suite that joins that matrix
+# must also be added to MATRIX in .github/scripts/required-ci.py, the explicit
+# inventory the Required CI gate checks the jobs against.
 #
 # Kept as space-separated strings and case statements because these scripts
 # must run under the Bash 3.2 that ships on macOS, which has no associative

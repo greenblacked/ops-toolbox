@@ -1,6 +1,8 @@
 """Exercise the CI gate with missing, skipped and failed results."""
 import importlib.util
 import json
+import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,6 +37,43 @@ def valid_evidence(needs):
 
 
 class RequiredCiTests(unittest.TestCase):
+    def test_inventory_matches_the_suite_list(self):
+        listed = subprocess.run(
+            ["bash", str(ROOT / "run-tests.sh"), "--list"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        suites = [line.split("\t")[0] for line in listed.splitlines()]
+        # Which suites get no matrix job, and which fixtures linux expands to,
+        # are read from the workflow that builds the matrix.
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        skipped = re.search(r'case "\$suite" in ([a-z0-9|-]+)\) continue ;; esac', workflow)
+        self.assertIsNotNone(skipped, "ci.yml no longer has the suite exclusion line")
+        excluded = skipped.group(1).split("|")
+        linux = re.findall(
+            r'\{check_name: "([^"]+)",\s+suite: "linux", linux_distro: "([a-z]+)"', workflow
+        )
+        self.assertTrue(linux, "ci.yml no longer lists the linux fixtures")
+        expected = {}
+        for suite in suites:
+            if suite in excluded:
+                continue
+            if suite == "linux":
+                expected.update({name: (suite, distro) for name, distro in linux})
+            else:
+                expected[suite] = (suite, "")
+        self.assertEqual(gate.MATRIX, expected,
+                         "update MATRIX in .github/scripts/required-ci.py")
+
+    def test_inventory_errors_name_the_file(self):
+        needs = valid_needs()
+        outputs = needs["changes"]["outputs"]
+        matrix = json.loads(outputs["matrix"])
+        added = {"check_name": "new", "suite": "new", "linux_distro": "", "changed": "false"}
+        for entries in (matrix + [added], matrix[1:]):
+            outputs["matrix"] = json.dumps(entries)
+            with self.assertRaisesRegex(ValueError, r"required-ci\.py"):
+                gate.check_gate(needs, valid_evidence(needs))
+
     def test_valid(self):
         needs = valid_needs()
         gate.check_gate(needs, valid_evidence(needs))

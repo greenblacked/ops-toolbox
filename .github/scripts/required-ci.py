@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 # Keep the legacy required check names covered while branch rules migrate.
+# An explicit inventory: a suite that joins CI's matrix is added here as well.
 MATRIX = {
     "git": ("git", ""),
     "macos": ("macos", ""),
@@ -16,6 +17,7 @@ MATRIX = {
     "linux (fedora)": ("linux", "fedora"),
     "linux (rocky)": ("linux", "rocky"),
 }
+INVENTORY = "the expected inventory is MATRIX in .github/scripts/required-ci.py"
 
 
 def check_summary(data, names):
@@ -78,7 +80,8 @@ def check_gate(needs, evidence):
     for entry in matrix:
         name = entry["check_name"]
         if name in seen or name not in MATRIX:
-            raise ValueError(f"unexpected or duplicate matrix check: {name}")
+            raise ValueError(f"unexpected or duplicate matrix check: {name} "
+                             f"({INVENTORY})")
         seen.add(name)
         suite, distro = MATRIX[name]
         if (entry["suite"], entry["linux_distro"]) != (suite, distro):
@@ -86,7 +89,8 @@ def check_gate(needs, evidence):
         if entry["changed"] not in ("true", "false"):
             raise ValueError(f"invalid matrix verdict for {name}")
     if seen != set(MATRIX):
-        raise ValueError("missing matrix checks: " + ", ".join(sorted(set(MATRIX) - seen)))
+        raise ValueError(f"missing matrix checks: {', '.join(sorted(set(MATRIX) - seen))} "
+                         f"({INVENTORY})")
     records = {}
     for record in evidence:
         name = record["check_name"]

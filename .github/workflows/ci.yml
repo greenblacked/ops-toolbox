@@ -121,7 +121,9 @@ jobs:
       manifests: ${{ steps.filter.outputs.manifests }}
       compose: ${{ steps.filter.outputs.compose }}
       # The Test / <suite> matrix, built from `run-tests.sh --list` below so
-      # a suite added to the aggregator gets its job without an edit here.
+      # a suite added to the aggregator gets its job without an edit here. The
+      # Required CI gate keeps its own inventory of these jobs, MATRIX in
+      # .github/scripts/required-ci.py, which does need the new suite.
       matrix: ${{ steps.filter.outputs.matrix }}
       # The two native jobs are not matrix entries and read their suite's
       # verdict directly.
@@ -272,7 +274,9 @@ jobs:
           # package. The same loop builds the Test / <suite> matrix, so the
           # workflow has no per-suite lines to forget when one is added -
           # the dotfiles suite arrived with four hand edits to this file and
-          # its summary row was the one that got missed.
+          # its summary row was the one that got missed. The one second edit a
+          # new suite needs is outside this file: MATRIX in
+          # .github/scripts/required-ci.py, which fails Required CI until then.
           #
           # Four suites are not matrix entries: python and static have jobs
           # of their own (static runs on every change), mikrotik boots a
@@ -1132,7 +1136,9 @@ jobs:
           name: required-matrix-${{ matrix.suite }}-${{ matrix.linux_distro }}
           path: ${{ runner.temp }}/matrix-${{ matrix.suite }}-${{ matrix.linux_distro }}.json
           if-no-files-found: error
-          retention-days: 7
+          # GitHub allows re-running failed jobs for 30 days, and the gate
+          # needs the records of the legs that are not run again.
+          retention-days: 30
           overwrite: true
 
   python:

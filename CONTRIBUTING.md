@@ -435,7 +435,9 @@ the workflow. The exceptions are named in the workflow: `python` and `static`
 have jobs of their own, `mikrotik` runs in its own workflow, and `lint` *is*
 the `Lint` job — that job installs the pinned linters and then runs
 `./run-tests.sh lint`, so the local suite and CI are one command, not two
-copies of seven invocations.
+copies of seven invocations. The `Required CI` gate keeps its own explicit
+inventory of the matrix jobs, so also add a new suite to `MATRIX` in
+`.github/scripts/required-ci.py`; a python test compares the two.
 
 The Docker suites mount the repository **read-only** at `/repo`, so all scratch
 state goes under `/tmp` via `mktemp -d`. Test bodies are hand-rolled harnesses —
