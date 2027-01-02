@@ -374,7 +374,7 @@ the request failing.
 | Stage shows an older commit, or a run skipped its stage deploy | Stage already served a commit that includes the run's own, so it deployed nothing. If stage still shows an older commit than you expect, re-run the workflow for the commit you want. A run that cannot read or compare stage's version fails instead (next row). |
 | "stage freshness check failed" | The run could not read stage's `version.txt` or compare it with the build's commit after several retries (a network error, a GitHub API error, or a live commit unknown to the repository), so it deployed nothing. Re-run the failed jobs later; if it keeps failing, check what `curl -sS https://stage.ops.szolotov.com/version.txt` returns. |
 | "wrangler reported no workers.dev address" | Bot Fight Mode on the `szolotov.com` zone answers GitHub runners with 403 for pages. Production is smoke-tested on its `workers.dev` address, so keep `workers_dev` `true` in `worker/wrangler.jsonc` and the account's workers.dev subdomain registered; do not point the check back at `ops.szolotov.com`. A 403 from the custom-domain probe is only a notice. The failure happens after the upload, so the run rolls back to the recorded previous version. Fix the cause and run `gh workflow run docs.yml --ref vX.Y.Z` again. |
-| "Last updated" dates on every page are equal | A shallow clone. The workflow fetches full history; a local build needs `git fetch --unshallow`. |
+| "Last updated" dates on every page are equal, or a local `mkdocs build --strict` fails with "is a shallow clone" | A shallow clone. The workflow fetches full history; a local build needs `git fetch --unshallow`. |
 | "this tag's commit is not on master" | Only tags whose commit is on `master` reach production. |
 
 ## Risks
