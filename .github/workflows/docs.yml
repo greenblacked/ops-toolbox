@@ -51,6 +51,12 @@ name: Docs site
 # otherwise stage for a push to master, a site-preview artifact and no deploy
 # for a push to dev or a manual run on dev, and nothing for a pull request.
 #
+# Every run also exercises the built site in real browsers, in a job of its own
+# (browser-smoke). It installs apt packages as root and unhashed browser
+# downloads, so it shares no runner with the build that produces what is
+# deployed, and deploy needs it to pass. deploy downloads the site by the ID
+# the build recorded, so nothing uploaded later can take its place.
+#
 # The Cloudflare token is an environment secret: GitHub gives it only to the
 # deploy job, only in an environment, and only the wrangler steps read it.
 # Pull requests, forks included, never get it. There is no pull_request_target.
@@ -125,6 +131,9 @@ jobs:
       # The commit that was checked and built: github.sha, which the deploy
       # job checks out again and asserts it got.
       sha: ${{ steps.version.outputs.sha }}
+      # The uploaded site's ID, which browser-smoke and deploy download. An
+      # artifact cannot be changed under its ID, only replaced under another.
+      site_artifact_id: ${{ steps.site.outputs.artifact-id }}
     steps:
       - name: Decide what this run deploys
         id: plan
@@ -298,6 +307,57 @@ jobs:
         working-directory: worker
         run: npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/worker-out"
 
+      - name: Upload the site
+        # Every run, pull requests included: browser-smoke tests this artifact.
+        id: site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: site
+          path: site/
+          if-no-files-found: error
+          retention-days: 1
+          # So that running this job again does not collide with its own upload.
+          overwrite: true
+
+      - name: Upload the site preview
+        # A push to dev: the maintainer downloads this and publishes it as a
+        # private preview. Nothing here deploys or reads a secret.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: steps.plan.outputs.preview == 'true'
+        with:
+          name: site-preview
+          path: site/
+          if-no-files-found: error
+          retention-days: 7
+
+  browser-smoke:
+    name: Smoke-test the site in browsers
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: docs-smoke-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Download the site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.site_artifact_id }}
+          path: site/
+
       - name: Install locked browser test dependencies
         working-directory: test-env/docs-browser
         run: npm ci --ignore-scripts
@@ -323,26 +383,6 @@ jobs:
           done
           curl --silent --fail http://127.0.0.1:8000/ >/dev/null
           node test-env/docs-browser/smoke.cjs
-
-      - name: Upload the site
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        if: steps.plan.outputs.environment != 'none'
-        with:
-          name: site
-          path: site/
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Upload the site preview
-        # A push to dev: the maintainer downloads this and publishes it as a
-        # private preview. Nothing here deploys or reads a secret.
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        if: steps.plan.outputs.preview == 'true'
-        with:
-          name: site-preview
-          path: site/
-          if-no-files-found: error
-          retention-days: 7
 
   check-stage:
     name: Check stage is not newer
@@ -386,7 +426,9 @@ jobs:
 
   deploy:
     name: Deploy ${{ needs.build.outputs.environment }}
-    needs: [build, check-stage]
+    # browser-smoke has no condition of its own here: with no status function in
+    # the "if" below, a failed or skipped need skips this job.
+    needs: [build, check-stage, browser-smoke]
     # Explicitly on what the build job picked, so nothing it maps to "none"
     # (a pull request) can deploy.
     if: >-
@@ -472,7 +514,7 @@ jobs:
         if: steps.tip.outputs.skip != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: site
+          artifact-ids: ${{ needs.build.outputs.site_artifact_id }}
           path: site/
 
       - name: Check the site is the one that was built

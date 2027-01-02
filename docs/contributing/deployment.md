@@ -13,10 +13,10 @@ which deploys production. After a release, merge `master` back into `dev`.
 
 | Event | What happens | Where | GitHub environment |
 | --- | --- | --- | --- |
-| Pull request touching the site | `mkdocs build --strict`, then `wrangler deploy --dry-run`. No secrets, nothing deployed. | Nowhere | none |
-| Push to `dev` that touches the site (the paths `docs.yml` watches), including a merged pull request | Build, then upload the site as the `site-preview` artifact (7 days). No Cloudflare, no environment, no secrets: the maintainer publishes the artifact as a private preview for review. A push builds only when its own commit touches those paths, so a new `dev` branch, or a `dev` push that touches none, gives no preview: run `gh workflow run docs.yml --ref dev` to build one. | The workflow run's artifacts | none |
-| Push to `master` (the merged `dev` pull request) | Build, then a Worker Preview named `stage`. | <https://stage.ops.szolotov.com> | `staging` |
-| Release cut (the Release workflow, run by hand) | Build the tag, deploy, smoke-test, roll back on failure. | <https://ops.szolotov.com> | `production` |
+| Pull request touching the site | `mkdocs build --strict`, then `wrangler deploy --dry-run` and the browser smoke test of the built site. No secrets, nothing deployed. | Nowhere | none |
+| Push to `dev` that touches the site (the paths `docs.yml` watches), including a merged pull request | Build, then upload the site as the `site-preview` artifact (7 days) and run the browser smoke test. No Cloudflare, no environment, no secrets: the maintainer publishes the artifact as a private preview for review. A push builds only when its own commit touches those paths, so a new `dev` branch, or a `dev` push that touches none, gives no preview: run `gh workflow run docs.yml --ref dev` to build one. | The workflow run's artifacts | none |
+| Push to `master` (the merged `dev` pull request) | Build, browser smoke test, then a Worker Preview named `stage`. | <https://stage.ops.szolotov.com> | `staging` |
+| Release cut (the Release workflow, run by hand) | Build the tag, browser smoke test, deploy, smoke-test the live site, roll back on failure. | <https://ops.szolotov.com> | `production` |
 | `gh workflow run docs.yml --ref vX.Y.Z` (or the REST API) | The same production deploy, to promote or redeploy a release by hand. | <https://ops.szolotov.com> | `production` |
 
 "Touching the site" means `docs/`, `mkdocs.yml`, `overrides/`, `worker/`, `ROADMAP.md`,
@@ -26,6 +26,28 @@ Every build writes `site/version.txt` holding the commit SHA. After a deploy
 the workflow fetches `version.txt` from the live address and waits until it
 matches, so the new version is told from the old one. The stage preview must
 answer `X-Robots-Tag: noindex`, and production must not.
+
+### The browser smoke test
+
+Before anything is deployed, the `browser-smoke` job downloads the site the
+build uploaded, serves it on loopback and runs
+`test-env/docs-browser/smoke.cjs` in Chromium and WebKit. Requests to any other
+host are aborted, so an outside service cannot fail it. A change under
+`test-env/docs-browser/` also starts the workflow.
+
+`deploy` needs this job, so a smoke failure blocks both stage and production.
+Read the job's log, then, for a failure that was not the site's fault, re-run
+the failed jobs of that run (for a release, that is the Release run, which
+called `docs.yml`):
+
+```sh
+gh run rerun <run-id> --failed
+```
+
+The build is not repeated, and its `site` artifact is kept for one day. After
+that, run everything again with `gh run rerun <run-id>` (not for a Release run:
+use `gh workflow run docs.yml --ref vX.Y.Z`). A real defect needs a fix in a new
+commit.
 
 ### The smoke test and Bot Fight Mode
 

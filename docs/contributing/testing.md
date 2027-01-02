@@ -102,7 +102,9 @@ The workflows in `.github/workflows/`:
   master's HEAD, publishes the release and calls `docs.yml` for production.
 - `docs.yml` builds the documentation site on pull requests that touch it,
   uploads it as the `site-preview` artifact on pushes to `dev` that touch the
-  site and deploys it with wrangler (see [Deployment](deployment.md)).
+  site and deploys it with wrangler (see [Deployment](deployment.md)). Every run
+  also smoke-tests the built site in Chromium and WebKit, and nothing is
+  deployed unless that passes.
 
 In short, CI covers shell syntax and lint, `--help` and exit-code contracts,
 dry-run behavior, Linux package tests in Debian, Fedora, Rocky and Arch containers,
@@ -160,12 +162,14 @@ conditions avoid those three starts when their filters are false. The gate and
 compatibility check add two Ubuntu jobs and matrix records add artifact
 transfers. Matrix jobs retain their existing
 Ubuntu startup costs. These are job-count estimates, not measured billing
-or elapsed-time savings. The docs build adds browser installation and smoke
-tests, so its cost increases. Measure actual durations in Actions before
-estimating net savings.
+or elapsed-time savings. The Docs site workflow adds a job for browser
+installation and smoke tests, so its cost increases. Measure actual durations
+in Actions before estimating net savings.
 
-The Docs site build installs the locked Playwright package without install
-scripts, verifies registry signatures and installs Chromium and WebKit.
-It serves the strict MkDocs output on loopback and checks navigation, search
-focus, code copying, theme switching and narrow-screen overflow. The existing
-Wrangler dry-run and deployment protections still apply.
+The Docs site workflow's `browser-smoke` job installs the locked Playwright
+package without install scripts, verifies registry signatures and installs
+Chromium and WebKit. It serves the strict MkDocs output that the build job
+uploaded on loopback, aborts requests to other hosts and checks navigation,
+search focus, code copying, theme switching and narrow-screen overflow. The
+deploy job needs it to pass. The existing Wrangler dry-run and deployment
+protections still apply.

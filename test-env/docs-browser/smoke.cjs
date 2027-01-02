@@ -2,6 +2,8 @@
 const { chromium, webkit } = require("playwright");
 const assert = require("node:assert/strict");
 
+const origin = "http://127.0.0.1:8000";
+
 async function smoke(browserType) {
   const browser = await browserType.launch();
   try {
@@ -26,7 +28,10 @@ async function smoke(browserType) {
         return result;
       };
     });
-    await page.goto("http://127.0.0.1:8000/", { waitUntil: "networkidle" });
+    // Only the local server: an outside request that stalls (the theme asks
+    // api.github.com for repository facts) would keep "networkidle" from firing.
+    await page.route(url => url.origin !== origin, route => route.abort());
+    await page.goto(origin + "/", { waitUntil: "networkidle" });
     await page.locator("[data-rpt-open-search]").click();
     const search = page.locator(".md-search__input");
     await search.waitFor();

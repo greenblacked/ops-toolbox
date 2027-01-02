@@ -679,8 +679,9 @@ python3 -m venv .venv
 To bump a version, see
 [docs/contributing/development.md](docs/contributing/development.md).
 Run `.venv/bin/mkdocs build --strict` before opening a pull request that
-touches `docs/`; the Docs site workflow runs it, plus a wrangler dry-run, on
-every pull request that touches the site. A push to `dev` that touches the site uploads the built site as the
+touches `docs/`; the Docs site workflow runs it, plus a wrangler dry-run and a
+browser smoke test of the built site, on every pull request that touches the
+site. A push to `dev` that touches the site uploads the built site as the
 `site-preview` artifact, a push to `master` (the merged `dev` pull request)
 updates <https://stage.ops.szolotov.com>; production, <https://ops.szolotov.com>,
 deploys only when a release is cut (prepare it with Release prepare, merge its
