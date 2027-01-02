@@ -66,6 +66,14 @@ class CatalogTests(unittest.TestCase):
         )
         self.assertIn("lib/", entries["macos-initial-setup/stay_fresh.sh"]["prerequisites"])
         self.assertIn("SSH", entries["mikrotik/features/export_config.py"]["preview"])
+        repos = entries["git/git_repos_status.sh"]
+        self.assertIn("git fetch --prune", repos["mutations"])
+        self.assertIn("removes", repos["mutations"])
+        self.assertIn("--dry-run", repos["preview"])
+        self.assertIn("git update-ref", repos["rollback"])
+        for path in ("git/git_ssh_doctor.py", "mikrotik/features/router_doctor.py"):
+            self.assertIn("known_hosts", entries[path]["mutations"])
+        self.assertIn("log file", entries["macos-initial-setup/workstation_doctor.sh"]["mutations"])
 
     def test_metadata_is_escaped(self):
         self.assertEqual(catalog.escape("<script>|\x60"), "&lt;script&gt;&#124;&#96;")

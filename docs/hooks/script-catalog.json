@@ -19,9 +19,9 @@
       "purpose": "Long read-only health report.",
       "prerequisites": "Uses the current target unless options select another. See the platform guide for required tools and access.",
       "reads": "Long read-only health report.",
-      "mutations": "None.",
-      "preview": "Read-only inspection; no apply action.",
-      "rollback": "None required for the report."
+      "mutations": "Writes a timestamped log file to $TMPDIR (or /tmp) on every run. Changes no settings.",
+      "preview": "No preview or apply action; the log is written on every run.",
+      "rollback": "Delete the log file if it is not wanted."
     },
     {
       "path": "macos-initial-setup/hardening_audit.sh",
@@ -745,9 +745,9 @@
       "purpose": "Status of every checkout under a directory.",
       "prerequisites": "Git and a checkout where required. Python 3 is needed for Python helpers, and Bash or zsh for shell files.",
       "reads": "Status of every checkout under a directory.",
-      "mutations": "None.",
-      "preview": "Read-only inspection; no apply action.",
-      "rollback": "None required for the report."
+      "mutations": "None by default. --fetch runs git fetch --prune for every remote: it adds objects and tags, updates remote-tracking refs and removes those whose branch is gone on the remote. With pruneTags configured it can remove local tags too.",
+      "preview": "--dry-run prints each repository's fetch without running it and reports from the refs on disk. Without --fetch nothing is fetched.",
+      "rollback": "None needed without --fetch. Before --fetch, record refs with git for-each-ref; a removed ref can be recreated with git update-ref while its object remains."
     },
     {
       "path": "git/git_unpushed.sh",
@@ -877,9 +877,9 @@
       "purpose": "Diagnose git-over-SSH auth.",
       "prerequisites": "Git and a checkout where required. Python 3 is needed for Python helpers, and Bash or zsh for shell files.",
       "reads": "Diagnose git-over-SSH auth.",
-      "mutations": "None.",
-      "preview": "Read-only inspection; no apply action.",
-      "rollback": "None required for the report."
+      "mutations": "None by default. --test-auth connects with accept-new, which records an unknown host key in known_hosts; adding --require-known-host records none.",
+      "preview": "No apply action. The host is contacted only with --test-auth.",
+      "rollback": "Remove an unwanted host key with ssh-keygen -R for that host."
     },
     {
       "path": "git/git_signing_doctor.py",
@@ -1328,9 +1328,9 @@
       "purpose": "Host: audit installed, scheduled and configured scripts.",
       "prerequisites": "Uses the current target unless options select another. See the platform guide for required tools and access.",
       "reads": "Host: audit installed, scheduled and configured scripts.",
-      "mutations": "None.",
-      "preview": "Read-only inspection; no apply action.",
-      "rollback": "None required for the report."
+      "mutations": "None on the router. On this machine, ssh records an unknown router host key in known_hosts (StrictHostKeyChecking=accept-new).",
+      "preview": "No preview or apply action. Connecting is enough to record an unknown host key.",
+      "rollback": "Remove an unwanted host key with ssh-keygen -R for that host, written as [host]:port for a non-default port."
     },
     {
       "path": "mikrotik/features/print_schedulers.sh",
